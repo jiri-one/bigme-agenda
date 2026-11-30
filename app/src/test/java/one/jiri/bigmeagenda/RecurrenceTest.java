@@ -8,6 +8,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.Test;
 
@@ -22,7 +23,9 @@ public class RecurrenceTest {
     }
 
     private List<AgendaEvent> parse(List<String> resources, String from, String until) throws Exception {
-        return new IcsParser().parse(resources, PRAGUE, Instant.parse(from), Instant.parse(until));
+        IcsParser.Result result = new IcsParser().parse(resources, PRAGUE, Instant.parse(from), Instant.parse(until));
+        assertEquals(0, result.skipped());
+        return result.events();
     }
 
     private static List<String> starts(List<AgendaEvent> events) {
@@ -100,17 +103,17 @@ public class RecurrenceTest {
         assertEquals("2026-11-03T11:00:00Z", events.get(0).end.value);
     }
 
-    @Test public void boundsDenseRulesAndRejectsMalformedRules() {
+    @Test public void boundsDenseAndHistoricalRulesWithoutTakingStepsFromOtherSeries() {
+        List<String> resources = new ArrayList<>();
         for (String rule : List.of("FREQ=DAILY;INTERVAL=0", "FREQ=DAILY;COUNT=2;UNTIL=20261103T100000Z",
-                "FREQ=DAILY;UNTIL=20260230T100000Z")) {
-            String source = calendar(event("s", "DTSTART:20261102T100000Z\r\nRRULE:" + rule + "\r\n"));
-            AgendaException error = assertThrows(AgendaException.class,
-                    () -> parse(List.of(source), "2026-11-02T00:00:00Z", "2026-11-09T00:00:00Z"));
-            assertEquals(AgendaException.Reason.ICS, error.reason);
+                "FREQ=DAILY;UNTIL=20260230T100000Z", "FREQ=SECONDLY")) {
+            resources.add(calendar(event("s", "DTSTART:20261102T100000Z\r\nRRULE:" + rule + "\r\n")));
         }
-        String dense = calendar(event("s", "DTSTART:20261102T100000Z\r\nRRULE:FREQ=SECONDLY\r\n"));
-        AgendaException error = assertThrows(AgendaException.class,
-                () -> parse(List.of(dense), "2026-11-02T00:00:00Z", "2026-11-09T00:00:00Z"));
-        assertEquals(AgendaException.Reason.SIZE, error.reason);
+        resources.add(calendar(event("old", "DTSTART:20000101T100000Z\r\nRRULE:FREQ=SECONDLY;COUNT=200000\r\n")));
+        resources.add(calendar(event("valid", "DTSTART:20261102T100000Z\r\nRRULE:FREQ=DAILY;COUNT=2\r\n")));
+        IcsParser.Result result = new IcsParser().parse(resources, PRAGUE, Instant.parse("2026-11-02T00:00:00Z"),
+                Instant.parse("2026-11-09T00:00:00Z"));
+        assertEquals(5, result.skipped());
+        assertEquals(List.of("2026-11-02T10:00:00Z", "2026-11-03T10:00:00Z"), starts(result.events()));
     }
 }

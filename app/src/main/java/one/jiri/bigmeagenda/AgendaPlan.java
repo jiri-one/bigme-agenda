@@ -69,7 +69,9 @@ public final class AgendaPlan {
         boolean incomplete = snapshot != null && today.plusDays(7).atStartOfDay(zone).toInstant().isAfter(snapshot.coverageEnd);
         String footer = incomplete ? "Starší data · obnovte kalendář" : "";
         int footerHeight = sizer.height("Další položky: 9999 · Starší data", Style.NOTE) + 16;
-        int limit = HEIGHT - MARGIN - footerHeight;
+        String skipped = snapshot == null ? "" : skippedNote(snapshot.skipped);
+        int skippedHeight = skipped.isEmpty() ? 0 : sizer.height(skipped, Style.NOTE) + 8;
+        int limit = HEIGHT - MARGIN - footerHeight - skippedHeight;
         List<Block> blocks = new ArrayList<>();
         int y = TOP, omitted = 0;
         boolean full = false;
@@ -86,9 +88,19 @@ public final class AgendaPlan {
             y += height + gap(row.style);
         }
         if (omitted > 0) footer = "Další položky: " + omitted + (incomplete ? " · Starší data" : "");
+        if (!skipped.isEmpty()) {
+            int noteY = HEIGHT - MARGIN - skippedHeight - (footer.isEmpty() ? 0 : footerHeight);
+            blocks.add(new Block(new Row(skipped, Style.NOTE), noteY, skippedHeight));
+        }
         if (!footer.isEmpty()) blocks.add(new Block(new Row(footer, Style.NOTE), HEIGHT - MARGIN - footerHeight, footerHeight));
         return new AgendaPlan(blocks, omitted, today);
     }
+    private static String skippedNote(int skipped) {
+        if (skipped == 0) return "";
+        if (skipped == 1) return "1 událost nelze zobrazit";
+        return skipped + (skipped <= 4 ? " události" : " událostí") + " nelze zobrazit";
+    }
+
     private static int gap(Style style) { return style == Style.WEEK ? 22 : style == Style.HEADER || style == Style.DAY ? 14 : 18; }
     private static String label(AgendaEvent event, LocalDate day, Instant now, ZoneId zone) {
         if (event.allDay()) return "Celý den";

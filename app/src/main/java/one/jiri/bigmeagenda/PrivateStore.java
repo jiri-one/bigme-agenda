@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.util.Arrays;
+import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -46,7 +47,28 @@ public final class PrivateStore {
         try { return SnapshotCodec.decode(value); } finally { Arrays.fill(value, (byte) 0); }
     }
     public void saveSnapshot(AgendaSnapshot snapshot) throws IOException, GeneralSecurityException { write("events", SnapshotCodec.encode(snapshot)); }
-    public void clearSnapshot() { file("events").delete(); }
+    CalendarCache calendar(CalendarConfig config) throws GeneralSecurityException {
+        try {
+            byte[] value = read("calendar", CalendarCache.MAX_BYTES + 29);
+            if (value == null) return null;
+            try { return CalendarCache.decode(config, value); }
+            finally { Arrays.fill(value, (byte) 0); }
+        } catch (IOException | AEADBadTagException e) {
+            return null;
+        }
+    }
+
+    void saveCalendar(CalendarConfig config, CalendarCache calendar) throws IOException, GeneralSecurityException {
+        byte[] value = calendar.encodeIfFits(config);
+        if (value == null) return;
+        try { write("calendar", value); }
+        finally { Arrays.fill(value, (byte) 0); }
+    }
+
+    public void clearCalendar() {
+        file("calendar").delete();
+        file("events").delete();
+    }
     private AtomicFile file(String name) { return new AtomicFile(new File(directory, name + ".enc")); }
     private SecretKey key() throws GeneralSecurityException, IOException {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
@@ -59,9 +81,12 @@ public final class PrivateStore {
         return generator.generateKey();
     }
     private byte[] read(String name) throws GeneralSecurityException, IOException {
+        return read(name, 8 * 1024 * 1024);
+    }
+    private byte[] read(String name, int maxBytes) throws GeneralSecurityException, IOException {
         AtomicFile file = file(name);
         if (!file.getBaseFile().exists()) return null;
-        if (file.getBaseFile().length() > 8 * 1024 * 1024) throw new IOException("private size");
+        if (file.getBaseFile().length() > maxBytes) throw new IOException("private size");
         byte[] bytes = file.readFully();
         if (bytes.length < 29 || bytes[0] != 1) throw new IOException("private format");
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");

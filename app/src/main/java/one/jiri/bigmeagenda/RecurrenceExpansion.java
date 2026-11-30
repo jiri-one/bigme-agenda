@@ -26,7 +26,6 @@ final class RecurrenceExpansion {
     private final ZoneId zone;
     private final Instant from;
     private final Instant until;
-    private int remainingSteps = MAX_RULE_STEPS;
     private final List<AgendaEvent> events = new ArrayList<>();
 
     RecurrenceExpansion(ZoneId zone, Instant from, Instant until) {
@@ -142,6 +141,7 @@ final class RecurrenceExpansion {
         if (count == null && earliest.isAfter(first.local())) iterator.fastForward(wall(earliest, kind));
 
         int occurrences = 1;
+        int remainingSteps = MAX_RULE_STEPS;
         while (iterator.hasNext()) {
             if (--remainingSteps < 0) throw new AgendaException(AgendaException.Reason.SIZE);
             LocalDateTime next = local(iterator.nextDateTime());

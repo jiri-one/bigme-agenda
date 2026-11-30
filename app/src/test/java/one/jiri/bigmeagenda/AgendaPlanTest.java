@@ -90,5 +90,20 @@ public class AgendaPlanTest {
         AgendaSnapshot old = new AgendaSnapshot(now.minusSeconds(864000), now.plusSeconds(3600), List.of());
         assertTrue(text(AgendaPlan.create(old, now, zone, sizer)).contains("Starší data"));
     }
+    @Test public void leavesRoomForUnreadableSeriesWithOverflowAndOlderData() {
+        List<AgendaEvent> events = new ArrayList<>();
+        for (int i = 0; i < 30; i++) {
+            events.add(event("Porada " + i, "2026-11-03T11:00:00Z", "2026-11-03T12:00:00Z"));
+        }
+        AgendaSnapshot snapshot = new AgendaSnapshot(now, now.plusSeconds(3600), events, 1);
+        AgendaPlan plan = AgendaPlan.create(snapshot, now, zone, sizer);
+        AgendaPlan.Block skipped = plan.blocks.get(plan.blocks.size() - 2);
+        AgendaPlan.Block footer = plan.blocks.get(plan.blocks.size() - 1);
+        assertEquals("1 událost nelze zobrazit", skipped.text);
+        assertEquals("Další položky: " + plan.omitted + " · Starší data", footer.text);
+        assertTrue(skipped.y + skipped.height <= footer.y);
+        assertTrue(plan.blocks.stream().anyMatch(block -> block.style == AgendaPlan.Style.EVENT));
+    }
+
     @Test public void unconfiguredStateIsLegible() { assertTrue(text(AgendaPlan.create(null, now, zone, sizer)).contains("Kalendář zatím není načtený")); }
 }

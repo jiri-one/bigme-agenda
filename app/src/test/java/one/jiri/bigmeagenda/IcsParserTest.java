@@ -4,6 +4,7 @@ import static org.junit.Assert.*;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.Test;
 
@@ -13,7 +14,7 @@ public class IcsParserTest {
     static String event(String uid, String body) { return "BEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20261101T080000Z\r\n" + body + "END:VEVENT\r\n"; }
     private List<AgendaEvent> parse(String source) throws Exception { return parseCalendars(List.of(calendar(source))); }
     private List<AgendaEvent> parseCalendars(List<String> calendars) throws Exception {
-        return new IcsParser().parse(calendars, prague, Instant.parse("2026-01-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z"));
+        return new IcsParser().parse(calendars, prague, Instant.parse("2026-01-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z")).events();
     }
     @Test public void unfoldsAndUnescapesCzechTitle() throws Exception {
         AgendaEvent event = parse(event("1", "DTSTART:20261103T080000Z\r\nSUMMARY:Porada\\, plán\\; podzim\\nDruhý "+
@@ -32,13 +33,18 @@ public class IcsParserTest {
         assertEquals(Instant.parse("2026-03-28T11:00:00Z"), event.start.instant(ZoneId.of("America/New_York")));
         assertEquals(Instant.parse("2026-03-29T10:00:00Z"), event.end.instant(prague));
     }
-    @Test public void rejectsUnsupportedCustomTimezone() {
+    @Test public void unknownTzidFallsBackToDeviceZoneAcrossDst() throws Exception {
         String zone = "BEGIN:VTIMEZONE\r\nTZID:Custom/Test\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n"
                 + "TZOFFSETFROM:+0230\r\nTZOFFSETTO:+0230\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n";
-        AgendaException error = assertThrows(AgendaException.class,
-                () -> parse(zone + event("z", "DTSTART;TZID=Custom/Test:20261103T080000\r\n")));
-        assertEquals(AgendaException.Reason.ICS, error.reason);
+        String source = calendar(zone + event("z", "DTSTART;TZID=Custom/Test:20260328T120000\r\n"
+                + "RRULE:FREQ=DAILY;UNTIL=20260329T100000Z\r\n"));
+        IcsParser.Result result = new IcsParser().parse(List.of(source), prague,
+                Instant.parse("2026-03-27T00:00:00Z"), Instant.parse("2026-04-03T00:00:00Z"));
+        assertEquals(0, result.skipped());
+        assertEquals(List.of("2026-03-28T11:00:00Z", "2026-03-29T10:00:00Z"),
+                result.events().stream().map(e -> e.start.value).toList());
     }
+
     @Test(timeout = 2000) public void doesNotExpandEmbeddedTimezoneRules() throws Exception {
         for (String begin : List.of("BEGIN:VTIMEZONE", "begin:vtimezone", "BE\r\n GIN:VTIMEZONE", "BEGIN:VTI\r\n MEZONE")) {
             String zone = begin + "\r\nTZID:Europe/Prague\r\nBEGIN:STANDARD\r\nDTSTART:20260101T000000\r\n"
@@ -88,20 +94,53 @@ public class IcsParserTest {
     @Test public void unrelatedEventsAtSameTimeRemainSeparate() throws Exception {
         assertEquals(2, parse(event("a", "DTSTART:20261103T080000Z\r\n") + event("b", "DTSTART:20261103T080000Z\r\n")).size());
     }
-    @Test public void rejectsUnsupportedRangeAndExrule() {
-        for (String property : List.of("EXRULE:FREQ=DAILY", "RECURRENCE-ID;RANGE=THISANDFUTURE:20261103T080000Z")) {
-            AgendaException error = assertThrows(AgendaException.class,
-                    () -> parse(event("s", "DTSTART:20261103T080000Z\r\n" + property + "\r\n")));
-            assertEquals(AgendaException.Reason.EXPANSION, error.reason);
+    @Test public void skipsEachPoisonedHistoricalResourceAndStillPlansTheWeek() throws Exception {
+        String historical = "DTSTART:20000101T080000Z\r\n";
+        List<String> resources = new ArrayList<>();
+        resources.add(calendar(event("range", historical + "RECURRENCE-ID;RANGE=THISANDFUTURE:20000101T080000Z\r\n")));
+        resources.add(calendar(event("exrule", historical + "EXRULE:FREQ=DAILY\r\n")));
+        resources.add(calendar(event("duration", historical + "DTEND:20000101T090000Z\r\nDURATION:PT1H\r\n")));
+        resources.add(calendar(event("missing", historical).replace("UID:missing\r\n", "")));
+        resources.add(calendar(event("warning", historical + "RDATE:bad,20000102T080000Z\r\n")));
+        for (String invalid : List.of("RRULE:FREQ=DAILY", "EXDATE:20000101T080000Z", "RDATE:20000102T080000Z")) {
+            resources.add(calendar(event("override", historical + "RECURRENCE-ID:20000101T080000Z\r\n" + invalid + "\r\n")));
         }
+        resources.add(calendar(event("syntax", historical + "RDATE;VALUE=DATE-TIME\r\n")));
+        resources.add(calendar(event("malformed", "DTSTART:20000230T080000Z\r\n")));
+        resources.add("BEGIN:VCALENDAR\nBEGIN:VEVENT\n");
+        resources.add(RecurrenceTest.fixture("weekly"));
+        resources.add(RecurrenceTest.fixture("rdate-only"));
+
+        Instant from = Instant.parse("2026-11-01T23:00:00Z"), until = Instant.parse("2026-11-08T23:00:00Z");
+        IcsParser.Result result = new IcsParser().parse(resources, prague, from, until);
+        assertEquals(11, result.skipped());
+        assertEquals(List.of("Moved meeting", "Retitled meeting", "Weekly series", "Extra appointment"),
+                result.events().stream().map(e -> e.title).toList());
+        AgendaSnapshot snapshot = new AgendaSnapshot(from, until, result.events(), result.skipped());
+        AgendaPlan plan = AgendaPlan.create(snapshot, from, prague, (text, style) -> 42);
+        assertTrue(plan.blocks.stream().anyMatch(block -> block.text.equals("11 událostí nelze zobrazit")));
+        assertTrue(plan.blocks.stream().anyMatch(block -> block.text.equals("Moved meeting")));
     }
-    @Test public void rejectsUnknownTimezoneMalformedDateAndTruncation() {
-        for (String body : List.of("DTSTART;TZID=Not/AZone:20261103T080000\r\n", "DTSTART:bad\r\n", "DTSTART:20260230T080000Z\r\n",
-                "DTSTART;VALUE=DATE:20261103\r\nDTEND:20261103T090000Z\r\n")) {
-            assertThrows(AgendaException.class, () -> parse(event("x", body)));
-        }
-        assertThrows(AgendaException.class, () -> parseCalendars(List.of("BEGIN:VCALENDAR\nBEGIN:VEVENT\n")));
+
+    @Test public void ignoresWarningsOnUnusedPropertiesAndSilentlyIgnoresTasks() throws Exception {
+        String task = calendar("BEGIN:VTODO\r\nUID:todo\r\nDTSTAMP:20261101T080000Z\r\nEND:VTODO\r\n");
+        String good = calendar(event("good", "DTSTART:20261103T080000Z\r\nGEO:broken\r\nSUMMARY:Porada\r\n"
+                + "BEGIN:VALARM\r\nDURATION:broken\r\nEND:VALARM\r\n"));
+        Instant from = Instant.parse("2026-11-02T00:00:00Z"), until = Instant.parse("2026-11-09T00:00:00Z");
+        IcsParser.Result result = new IcsParser().parse(List.of(task, good), prague, from, until);
+        assertEquals(0, result.skipped());
+        assertEquals("Porada", result.events().get(0).title);
     }
+
+    @Test public void rejectsWholeResourceWhenAnOverrideCannotBeParsed() {
+        String source = calendar(event("same", "DTSTART:20261103T080000Z\r\nSUMMARY:Invalid series\r\n")
+                + event("same", "DTSTART:20261104T080000Z\r\nRECURRENCE-ID:broken\r\n"));
+        IcsParser.Result result = new IcsParser().parse(List.of(source), prague,
+                Instant.parse("2026-11-02T00:00:00Z"), Instant.parse("2026-11-09T00:00:00Z"));
+        assertEquals(1, result.skipped());
+        assertTrue(result.events().isEmpty());
+    }
+
     @Test public void zeroDurationHasNoInventedHour() throws Exception {
         AgendaEvent event = parse(event("point", "DTSTART:20261103T080000Z\r\n")).get(0);
         assertEquals(event.start.value, event.end.value);

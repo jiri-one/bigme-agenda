@@ -1,8 +1,13 @@
 package one.jiri.bigmeagenda;
 
+import static one.jiri.bigmeagenda.DavXmlTest.multistatus;
+import static one.jiri.bigmeagenda.DavXmlTest.propstat;
+import static one.jiri.bigmeagenda.DavXmlTest.response;
 import static org.junit.Assert.*;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPOutputStream;
 import okhttp3.OkHttpClient;
@@ -30,25 +35,154 @@ public class CalDavClientTest {
     }
     @After public void cleanup() throws Exception { server.shutdown(); }
     private CalendarConfig config() throws Exception { return new CalendarConfig(server.url("/calendar/").toString(), "test", "synthetic"); }
-    @Test public void requestsFullEventResourcesWithOneReadOnlyReport() throws Exception {
-        server.enqueue(new MockResponse().setResponseCode(207).setBody(DavXmlTest.multistatus("")));
-        assertTrue(client.fetch(config()).isEmpty());
-        RecordedRequest request = server.takeRequest(1, TimeUnit.SECONDS);
-        assertNotNull(request); assertEquals("REPORT", request.getMethod()); assertEquals("1", request.getHeader("Depth"));
-        assertEquals("BigmeAgenda/1.3 (Android; CalDAV)", request.getHeader("User-Agent"));
-        String body = request.getBody().readUtf8();
-        assertTrue(body.contains("<c:calendar-data/>"));
-        assertTrue(body.contains("<c:comp-filter name=\"VEVENT\"/>"));
-        assertFalse(body.contains("c:expand"));
-        assertFalse(body.contains("c:time-range"));
-        assertEquals(1, server.getRequestCount());
+    private void enqueue(String body) {
+        server.enqueue(new MockResponse().setResponseCode(207).setBody(multistatus(body)));
     }
+
+    private void ctag(String tag) {
+        enqueue(response("/calendar/", tag == null ? propstat("<s:getctag/>", 404) : propstat("<s:getctag>" + tag + "</s:getctag>", 200)));
+    }
+
+    private void listing(String entries) {
+        enqueue(response("/calendar/", propstat("<d:resourcetype><d:collection/></d:resourcetype>", 200)
+                + propstat("<d:getetag/>", 404)) + entries);
+    }
+
+    private static String resource(String href, String etag, String data) {
+        return response(href, propstat("<d:getetag>\"" + etag + "\"</d:getetag>"
+                + (data == null ? "" : "<c:calendar-data>" + data + "</c:calendar-data>"), 200));
+    }
+
+    private String request(String method, String depth) throws Exception {
+        RecordedRequest request = server.takeRequest(1, TimeUnit.SECONDS);
+        assertNotNull(request);
+        assertEquals("/calendar/", request.getPath());
+        assertEquals(method, request.getMethod());
+        assertEquals(depth, request.getHeader("Depth"));
+        assertEquals("BigmeAgenda/1.3 (Android; CalDAV)", request.getHeader("User-Agent"));
+        return request.getBody().readUtf8();
+    }
+
+    private CalendarCache cached(String tag) {
+        return new CalendarCache(tag, Map.of(
+                "/calendar/change.ics", new CalendarCache.Resource("\"old\"", "old"),
+                "/calendar/keep.ics", new CalendarCache.Resource("\"same\"", "unchanged"),
+                "/calendar/deleted.ics", new CalendarCache.Resource("\"gone\"", "deleted")));
+    }
+
+    @Test public void firstRefreshListsEvenIfServerSuppliesCtagThenUnchangedCtagSkipsListing() throws Exception {
+        ctag("first");
+        listing(resource("/calendar/one.ics", "1", null));
+        enqueue(resource("/calendar/one.ics", "1", "raw"));
+        CalendarCache cache = client.fetch(config(), null);
+        assertEquals("first", cache.ctag());
+        assertEquals(new CalendarCache.Resource("\"1\"", "raw"), cache.resources().get("/calendar/one.ics"));
+        assertTrue(request("PROPFIND", "0").contains("<s:getctag/>"));
+        assertTrue(request("PROPFIND", "1").contains("<d:getetag/>"));
+        String body = request("REPORT", "1");
+        assertTrue(body.contains("<c:calendar-multiget"));
+        assertTrue(body.contains("<c:calendar-data/>"));
+        assertTrue(body.contains("<d:href>/calendar/one.ics</d:href>"));
+
+        ctag("first");
+        assertSame(cache, client.fetch(config(), cache));
+        assertTrue(request("PROPFIND", "0").contains("<s:getctag/>"));
+        assertEquals(4, server.getRequestCount());
+    }
+
+    @Test public void changedEtagAndNewHrefAreFetchedAndDeletedHrefIsDropped() throws Exception {
+        CalendarCache cache = cached("old-tag");
+        ctag("new-tag");
+        String newHref = "/calendar/new&amp;%C5%BE.ics";
+        listing(resource("/calendar/keep.ics", "same", null) + resource("/calendar/change.ics", "new", null)
+                + resource(server.url(newHref.replace("&amp;", "&")).toString().replace("&", "&amp;"), "added", null));
+        enqueue(resource(newHref, "added", "new object") + resource("/calendar/change.ics", "new", "edited object"));
+        CalendarCache updated = client.fetch(config(), cache);
+        assertEquals("new-tag", updated.ctag());
+        assertEquals(3, updated.resources().size());
+        assertSame(cache.resources().get("/calendar/keep.ics"), updated.resources().get("/calendar/keep.ics"));
+        assertEquals("edited object", updated.resources().get("/calendar/change.ics").data());
+        assertEquals("new object", updated.resources().get("/calendar/new&%C5%BE.ics").data());
+        assertFalse(updated.resources().containsKey("/calendar/deleted.ics"));
+        request("PROPFIND", "0");
+        request("PROPFIND", "1");
+        String report = request("REPORT", "1");
+        assertTrue(report.contains("<d:href>" + newHref + "</d:href>"));
+        assertTrue(report.contains("<d:href>/calendar/change.ics</d:href>"));
+        assertFalse(report.contains("keep.ics"));
+        assertFalse(report.contains("deleted.ics"));
+        assertEquals(3, server.getRequestCount());
+    }
+
+    @Test public void fallsBackToEtagsWhenCtagIsMissing() throws Exception {
+        ctag(null);
+        listing(resource("/calendar/one.ics", "one", null));
+        CalendarCache cache = new CalendarCache(null,
+                Map.of("/calendar/one.ics", new CalendarCache.Resource("\"one\"", "cached")));
+        assertSame(cache, client.fetch(config(), cache));
+        request("PROPFIND", "0");
+        request("PROPFIND", "1");
+        assertEquals(2, server.getRequestCount());
+    }
+
+    @Test public void splitsOversizedMultigetAndStillEnforcesTheLimitForOneObject() throws Exception {
+        ctag("tag");
+        listing(resource("/calendar/a.ics", "a", null) + resource("/calendar/b.ics", "b", null));
+        String large = "x".repeat(CalDavClient.MAX_BYTES / 2 + 1);
+        enqueue(resource("/calendar/a.ics", "a", large) + resource("/calendar/b.ics", "b", large));
+        enqueue(resource("/calendar/a.ics", "a", large));
+        enqueue(resource("/calendar/b.ics", "b", large));
+        assertEquals(2, client.fetch(config(), null).resources().size());
+        request("PROPFIND", "0");
+        request("PROPFIND", "1");
+        assertTrue(request("REPORT", "1").contains("</d:href><d:href>"));
+        assertFalse(request("REPORT", "1").contains("b.ics"));
+        assertFalse(request("REPORT", "1").contains("a.ics"));
+
+        ctag("other");
+        listing(resource("/calendar/a.ics", "a", null));
+        enqueue(resource("/calendar/a.ics", "a", large + large));
+        AgendaException error = assertThrows(AgendaException.class, () -> client.fetch(config(), null));
+        assertEquals(AgendaException.Reason.SIZE, error.reason);
+        assertEquals(8, server.getRequestCount());
+    }
+
+    @Test public void incompleteOrUnexpectedMultigetDoesNotReplaceTheCache() throws Exception {
+        CalendarCache cache = cached("old-tag");
+        for (String items : List.of("", resource("/calendar/change.ics", "changed", null), resource("/calendar/other.ics", "changed", "data"),
+                resource("/calendar/change.ics", "changed", "a") + resource("/calendar/change.ics", "changed", "b"))) {
+            ctag("new-tag");
+            listing(resource("/calendar/change.ics", "changed", null));
+            enqueue(items);
+            assertEquals(AgendaException.Reason.XML, assertThrows(AgendaException.class, () -> client.fetch(config(), cache)).reason);
+            assertEquals("old-tag", cache.ctag());
+            assertEquals(3, cache.resources().size());
+        }
+    }
+
+    @Test public void leavesEmptyCalendarDataForTheResourceParser() throws Exception {
+        ctag("tag");
+        listing(resource("/calendar/empty.ics", "empty", null));
+        enqueue(resource("/calendar/empty.ics", "empty", ""));
+        CalendarCache cache = client.fetch(config(), null);
+        assertEquals("", cache.resources().get("/calendar/empty.ics").data());
+    }
+
+    @Test public void editDuringMultigetInvalidatesCtagUntilNextListing() throws Exception {
+        ctag("old-tag");
+        listing(resource("/calendar/one.ics", "old", null));
+        enqueue(resource("/calendar/one.ics", "newer", "updated while syncing"));
+        CalendarCache cache = client.fetch(config(), null);
+        assertNull(cache.ctag());
+        assertEquals("\"newer\"", cache.resources().get("/calendar/one.ics").etag());
+    }
+
     @Test public void redirectsNeverForwardCredentialsOrGenerateFollowUpRequests() throws Exception {
         try (MockWebServer other = new MockWebServer()) {
             other.start();
             for (String target : new String[]{other.url("/other/").toString(), server.url("/other/").toString()}) {
                 server.enqueue(new MockResponse().setResponseCode(307).setHeader("Location", target));
-                AgendaException error = assertThrows(AgendaException.class, () -> client.fetch(config()));
+                AgendaException error = assertThrows(AgendaException.class, () -> client.fetch(config(), null));
                 assertEquals(AgendaException.Reason.REDIRECT, error.reason);
             }
             assertEquals(0, other.getRequestCount()); assertEquals(2, server.getRequestCount());
@@ -57,7 +191,7 @@ public class CalDavClientTest {
     @Test public void reportsAuthAndNon207FailuresWithoutLeakingBody() throws Exception {
         for (int status : new int[]{200, 401, 403, 429, 500, 503}) {
             server.enqueue(new MockResponse().setResponseCode(status).setBody("synthetic private server error"));
-            AgendaException error = assertThrows(AgendaException.class, () -> client.fetch(config()));
+            AgendaException error = assertThrows(AgendaException.class, () -> client.fetch(config(), null));
             assertFalse(error.getMessage().contains("private"));
             assertEquals(status == 429 || status >= 500, error.retryable);
         }
@@ -66,7 +200,7 @@ public class CalDavClientTest {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (GZIPOutputStream gzip = new GZIPOutputStream(bytes)) { gzip.write(new byte[CalDavClient.MAX_BYTES + 1]); }
         server.enqueue(new MockResponse().setResponseCode(207).setHeader("Content-Encoding", "gzip").setBody(new Buffer().write(bytes.toByteArray())));
-        AgendaException error = assertThrows(AgendaException.class, () -> client.fetch(config()));
+        AgendaException error = assertThrows(AgendaException.class, () -> client.fetch(config(), null));
         assertEquals(AgendaException.Reason.SIZE, error.reason);
     }
     @Test public void responseSizeBoundaryIncludesLastByte() throws Exception {
@@ -74,7 +208,7 @@ public class CalDavClientTest {
         assertThrows(AgendaException.class, () -> CalDavClient.readBounded(new ByteArrayInputStream(new byte[CalDavClient.MAX_BYTES + 1])));
     }
     @Test public void defaultClientRejectsUntrustedCertificates() throws Exception {
-        assertThrows(java.io.IOException.class, () -> new CalDavClient().fetch(config()));
+        assertThrows(java.io.IOException.class, () -> new CalDavClient().fetch(config(), null));
         assertEquals(0, server.getRequestCount());
     }
     @Test public void configRejectsCleartextCredentialsQueriesAndNonCollectionPaths() {

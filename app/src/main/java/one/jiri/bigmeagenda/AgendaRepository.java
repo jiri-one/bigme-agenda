@@ -7,7 +7,7 @@ import java.security.GeneralSecurityException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
-import java.util.List;
+import java.util.stream.Collectors;
 import java.util.function.BooleanSupplier;
 
 public final class AgendaRepository {
@@ -26,7 +26,7 @@ public final class AgendaRepository {
             CalendarConfig old;
             try { old = store.config(); } catch (IOException | GeneralSecurityException e) { old = null; }
             store.saveConfig(config);
-            if (old == null || !old.url.equals(config.url) || !old.user.equals(config.user)) store.clearSnapshot();
+            if (old == null || !old.url.equals(config.url) || !old.user.equals(config.user)) store.clearCalendar();
             Scheduler.ensure(context);
             status("waiting");
             Scheduler.refreshAfterSave(context);
@@ -46,11 +46,16 @@ public final class AgendaRepository {
                 LocalDate today = now.atZone(zone).toLocalDate();
                 Instant from = today.minusDays(2).atStartOfDay(zone).toInstant();
                 Instant until = today.plusDays(9).atStartOfDay(zone).toInstant();
-                List<String> data = new CalDavClient().fetch(config);
-                List<AgendaEvent> events = new IcsParser().parse(data, zone, from, until);
-                AgendaSnapshot snapshot = new AgendaSnapshot(now, today.plusDays(8).atStartOfDay(zone).toInstant(), events);
-                try { store.saveSnapshot(snapshot); }
-                catch (IOException e) { throw new AgendaException(AgendaException.Reason.STORAGE, true); }
+                CalendarCache previous = store.calendar(config);
+                CalendarCache calendar = new CalDavClient().fetch(config, previous);
+                IcsParser.Result result = new IcsParser().parse(calendar.resources().values().stream()
+                        .map(CalendarCache.Resource::data).collect(Collectors.toList()), zone, from, until);
+                AgendaSnapshot snapshot = new AgendaSnapshot(now, today.plusDays(8).atStartOfDay(zone).toInstant(),
+                        result.events(), result.skipped());
+                try {
+                    if (calendar != previous) store.saveCalendar(config, calendar);
+                    store.saveSnapshot(snapshot);
+                } catch (IOException e) { throw new AgendaException(AgendaException.Reason.STORAGE, true); }
                 boolean changed = render(snapshot, Instant.now(), zone, null, () -> false);
                 state.edit().putLong("last_success", now.toEpochMilli()).apply();
                 status(changed ? "updated" : "unchanged");

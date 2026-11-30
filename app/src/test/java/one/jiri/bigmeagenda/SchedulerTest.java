@@ -12,6 +12,7 @@ import androidx.work.impl.WorkManagerImpl;
 import androidx.work.impl.utils.taskexecutor.WorkManagerTaskExecutor;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -42,6 +43,7 @@ public class SchedulerTest {
         WorkManagerImpl.setDelegate(manager);
         SyntheticStore.config = new CalendarConfig("https://synthetic.invalid/old/", "old", "synthetic-old");
         SyntheticStore.snapshot = new AgendaSnapshot(Instant.EPOCH, Instant.EPOCH, List.of());
+        SyntheticStore.calendar = new CalendarCache("previous", Map.of());
     }
     @After public void cleanup() {
         WorkManagerImpl.setDelegate(null);
@@ -53,6 +55,7 @@ public class SchedulerTest {
         repository.save(new CalendarConfig("https://synthetic.invalid/new/", "new", "synthetic-new"));
         assertEquals("new", repository.config().user);
         assertNull(SyntheticStore.snapshot);
+        assertNull(SyntheticStore.calendar);
         List<WorkInfo> requests = manager.getWorkInfosForUniqueWork("manual-sync").get();
         assertEquals(1, requests.size());
         assertNotEquals(old.getId(), requests.get(0).getId());
@@ -76,10 +79,14 @@ public class SchedulerTest {
     public static class SyntheticStore {
         static CalendarConfig config;
         static AgendaSnapshot snapshot;
+        static CalendarCache calendar;
         @Implementation protected void __constructor__(Context context) {}
         @Implementation protected CalendarConfig config() { return config; }
         @Implementation protected void saveConfig(CalendarConfig value) { config = value; }
         @Implementation protected AgendaSnapshot snapshot() { return snapshot; }
-        @Implementation protected void clearSnapshot() { snapshot = null; }
+        @Implementation protected void clearCalendar() {
+            snapshot = null;
+            calendar = null;
+        }
     }
 }

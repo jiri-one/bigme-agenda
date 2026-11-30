@@ -4,9 +4,16 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import okhttp3.Credentials;
+import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -16,39 +23,139 @@ import okhttp3.ResponseBody;
 
 public final class CalDavClient {
     public static final int MAX_BYTES = 2 * 1024 * 1024;
+    private static final int BATCH_SIZE = 64;
+    private static final String XML = "<?xml version=\"1.0\" encoding=\"utf-8\"?>";
     private final OkHttpClient client;
 
     public CalDavClient() { this(new OkHttpClient()); }
+
     CalDavClient(OkHttpClient client) {
         this.client = client.newBuilder().followRedirects(false).followSslRedirects(false)
                 .retryOnConnectionFailure(false).connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS).build();
     }
-    public List<String> fetch(CalendarConfig config) throws IOException {
-        Request request = new Request.Builder().url(config.url)
+
+    CalendarCache fetch(CalendarConfig config, CalendarCache cached) throws IOException {
+        return fetch(HttpUrl.get(config.url), config.user, config.password, cached);
+    }
+
+    CalendarCache fetch(HttpUrl url, String user, String password, CalendarCache cached) throws IOException {
+        Request.Builder request = new Request.Builder().url(url)
                 .header("User-Agent", "BigmeAgenda/1.3 (Android; CalDAV)")
-                .header("Authorization", Credentials.basic(config.user, config.password, StandardCharsets.UTF_8))
-                .header("Depth", "1").header("Accept", "application/xml, text/xml")
-                .method("REPORT", RequestBody.create(report(), MediaType.get("application/xml; charset=utf-8")))
-                .build();
-        try (Response response = client.newCall(request).execute()) {
+                .header("Authorization", Credentials.basic(user, password, StandardCharsets.UTF_8))
+                .header("Accept", "application/xml, text/xml");
+        List<DavXml.Item> tags = exchange(request, "PROPFIND", "0", propfind("<s:getctag/>"));
+        String ctag = null;
+        if (!tags.isEmpty()) {
+            if (tags.size() != 1 || !href(url, tags.get(0).href()).equals(url.encodedPath())) throw DavXml.invalid();
+            String tag = tags.get(0).ctag();
+            if (tag != null && !tag.isEmpty()) ctag = tag;
+        }
+        if (cached != null && ctag != null && ctag.equals(cached.ctag())) return cached;
+
+        Map<String, CalendarCache.Resource> previous = cached == null ? Map.of() : cached.resources();
+        Map<String, CalendarCache.Resource> resources = new LinkedHashMap<>();
+        Map<String, String> changed = new LinkedHashMap<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (DavXml.Item item : exchange(request, "PROPFIND", "1", propfind("<d:resourcetype/><d:getetag/>"))) {
+            String path = href(url, item.href());
+            if (!seen.add(path)) throw DavXml.invalid();
+            if (path.equals(url.encodedPath()) || item.collection()) continue;
+            if (item.etag() == null || item.etag().isEmpty()) throw DavXml.invalid();
+            CalendarCache.Resource old = previous.get(path);
+            if (old != null && old.etag().equals(item.etag())) {
+                resources.put(path, old);
+            } else {
+                resources.put(path, null);
+                changed.put(path, item.etag());
+            }
+        }
+        if (!seen.contains(url.encodedPath())) throw DavXml.invalid();
+        if (resources.size() > CalendarCache.MAX_RESOURCES) throw new AgendaException(AgendaException.Reason.SIZE);
+        if (cached != null && changed.isEmpty() && resources.size() == previous.size() && Objects.equals(ctag, cached.ctag())) {
+            return cached;
+        }
+
+        List<String> paths = new ArrayList<>(changed.keySet());
+        for (int i = 0; i < paths.size(); i += BATCH_SIZE) {
+            multiget(request, url, paths.subList(i, Math.min(i + BATCH_SIZE, paths.size())), resources);
+        }
+        for (var entry : changed.entrySet()) {
+            // A concurrent edit can make a multiget ETag newer than the listing.
+            if (!entry.getValue().equals(resources.get(entry.getKey()).etag())) {
+                ctag = null;
+                break;
+            }
+        }
+        return new CalendarCache(ctag, resources);
+    }
+
+    private void multiget(Request.Builder request, HttpUrl url, List<String> paths,
+                          Map<String, CalendarCache.Resource> resources) throws IOException {
+        List<DavXml.Item> items;
+        try {
+            items = exchange(request, "REPORT", "1", multigetBody(paths));
+        } catch (AgendaException e) {
+            if (e.reason != AgendaException.Reason.SIZE || paths.size() == 1) throw e;
+            int middle = paths.size() / 2;
+            multiget(request, url, paths.subList(0, middle), resources);
+            multiget(request, url, paths.subList(middle, paths.size()), resources);
+            return;
+        }
+        Set<String> missing = new LinkedHashSet<>(paths);
+        for (DavXml.Item item : items) {
+            String path = href(url, item.href());
+            if (!missing.remove(path) || item.collection() || item.etag() == null || item.etag().isEmpty()
+                    || item.data() == null) throw DavXml.invalid();
+            resources.put(path, new CalendarCache.Resource(item.etag(), item.data()));
+        }
+        if (!missing.isEmpty()) throw DavXml.invalid();
+    }
+
+    private static String href(HttpUrl collection, String href) throws AgendaException {
+        HttpUrl target = collection.resolve(href);
+        if (target == null || !collection.scheme().equals(target.scheme()) || !collection.host().equals(target.host())
+                || collection.port() != target.port() || !target.username().isEmpty() || !target.password().isEmpty()
+                || target.query() != null || target.fragment() != null) throw DavXml.invalid();
+        String base = collection.encodedPath();
+        String path = target.encodedPath();
+        if (!path.startsWith(base)) throw DavXml.invalid();
+        int slash = path.indexOf('/', base.length());
+        if (slash != -1 && slash != path.length() - 1) throw DavXml.invalid();
+        return path;
+    }
+
+    private List<DavXml.Item> exchange(Request.Builder request, String method, String depth, String xml) throws IOException {
+        Request call = request.header("Depth", depth)
+                .method(method, RequestBody.create(xml, MediaType.get("application/xml; charset=utf-8"))).build();
+        try (Response response = client.newCall(call).execute()) {
             int code = response.code();
             if (code == 401 || code == 403) throw new AgendaException(AgendaException.Reason.AUTH);
             if (code >= 300 && code < 400) throw new AgendaException(AgendaException.Reason.REDIRECT);
             if (code != 207) throw new AgendaException(AgendaException.Reason.HTTP, code == 429 || code >= 500);
             ResponseBody body = response.body();
-            if (body == null) throw new AgendaException(AgendaException.Reason.XML);
+            if (body == null) throw DavXml.invalid();
             if (body.contentLength() > MAX_BYTES) throw new AgendaException(AgendaException.Reason.SIZE);
-            return DavXml.calendars(readBounded(body.byteStream()));
+            return DavXml.items(readBounded(body.byteStream()));
         }
     }
-    static String report() {
-        return "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
-                + "<c:calendar-query xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">"
-                + "<d:prop><c:calendar-data/></d:prop>"
-                + "<c:filter><c:comp-filter name=\"VCALENDAR\"><c:comp-filter name=\"VEVENT\"/>"
-                + "</c:comp-filter></c:filter></c:calendar-query>";
+
+    private static String propfind(String properties) {
+        return XML + "<d:propfind xmlns:d=\"" + DavXml.DAV + "\" xmlns:s=\"" + DavXml.CS + "\">"
+                + "<d:prop>" + properties + "</d:prop></d:propfind>";
     }
+
+    private static String multigetBody(List<String> paths) {
+        StringBuilder xml = new StringBuilder(XML)
+                .append("<c:calendar-multiget xmlns:d=\"").append(DavXml.DAV)
+                .append("\" xmlns:c=\"").append(DavXml.CAL)
+                .append("\"><d:prop><d:getetag/><c:calendar-data/></d:prop>");
+        for (String path : paths) {
+            xml.append("<d:href>").append(path.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")).append("</d:href>");
+        }
+        return xml.append("</c:calendar-multiget>").toString();
+    }
+
     static byte[] readBounded(InputStream input) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buffer = new byte[8192];

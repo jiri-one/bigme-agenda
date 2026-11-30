@@ -7,7 +7,7 @@ Bigme's own calendar on the screensaver cannot show such a calendar: it lists at
 ## Requirements
 
 - **HiBreak, Android 14, 824 × 1648 px**, with `com.xrz.standby` 1.13.13. The image size and space reserved for the clock are fixed; other models and firmware are untested.
-- One HTTPS CalDAV **calendar collection** with username/password authentication. The server must support a CalDAV `calendar-query` REPORT that returns complete VEVENT resources. Tested with DAViCal Go.
+- One HTTPS CalDAV **calendar collection** with username/password authentication. The server must support a Depth 1 WebDAV `PROPFIND` for ETags and the CalDAV `calendar-multiget` REPORT. The app uses the optional CalendarServer `getctag` property to detect changes. Tested with DAViCal Go.
 - The app runs on API 29 or newer and targets API 34. Its interface is currently Czech.
 
 ## Setup
@@ -31,11 +31,13 @@ Calendar fetches and cached redraws are scheduled about every **30 minutes**, wi
 
 If the URL and username are unchanged, failed fetches keep the last successful calendar data. Offline redraws can still hide finished events; the image marks old data when its cached range no longer covers the displayed week. Unchanged visible content does not rewrite the PNG.
 
-Saving a different URL or username clears the cached events. The previous PNG and last successful fetch time remain visible until the new source loads successfully; without cached events, the old image cannot be redrawn offline.
+Saving a different URL or username clears the cached calendar resources and events. The previous PNG and last successful fetch time remain visible until the new source loads successfully. Offline redraws resume after the new source loads.
 
-The app downloads the collection’s event resources and expands recurrences for the agenda window on the phone. It applies EXDATE and RDATE, including RDATE periods, and displays moved and retitled single occurrences. Cancelled occurrences disappear. All-day events keep their calendar dates. The app uses the device’s time zone database for recognized TZIDs, including when the resource contains an embedded VTIMEZONE.
+On the first refresh after an update, the app lists the collection and downloads its calendar resources. On later refreshes it checks `getctag` and re-expands the cached resources if the tag is unchanged. If the tag changes or the server does not provide one, the app compares ETags, downloads new and changed resources, and removes deleted entries from the cache.
 
-The entire REPORT response is limited to 2 MiB after decompression, with a limit of 4,000 source VEVENTs and 4,000 occurrences in the fetched window. Expansion also has a work limit for dense or long-running rules. These limits include the historical event data returned by the server where applicable, so a large collection can exceed them even in a quiet week. Unknown TZIDs, `RECURRENCE-ID;RANGE=THISANDFUTURE`, legacy EXRULE, malformed calendar data and incomplete CalDAV responses produce an error and preserve the last successful agenda.
+The app expands recurrences on the phone. It applies EXDATE and RDATE, including RDATE periods, and displays moved and retitled single occurrences. Cancelled occurrences disappear. All-day events keep their calendar dates. Recognized TZIDs use the device's time zone database, including when the resource contains an embedded VTIMEZONE. An unknown TZID is interpreted in the current device time zone.
+
+The app limits each decompressed response to 2 MiB and splits oversized multiget batches. The collection is limited to 20,000 resources, and the expansion window holds up to 4,000 occurrences. The raw cache has a 32 MiB storage budget. If a collection exceeds that budget, the agenda still updates and future refreshes compare against the last saved cache. Expansion work is also bounded per series. Malformed resources and unsupported series such as legacy EXRULE or `RECURRENCE-ID;RANGE=THISANDFUTURE` are skipped. The image shows how many were skipped alongside the available agenda. A failed or incomplete CalDAV response preserves the last successful agenda.
 
 Existing-image writes through MediaStore are **not atomic for Bigme's direct file reader**. A reader can briefly encounter an incomplete write; the app keeps a private last-good copy for recovery. Updates keep the existing image published. Only a newly created image is hidden as pending until its first write finishes.
 
@@ -56,15 +58,15 @@ If Bigme shows its stock logo instead of the agenda, open Bigme Agenda and press
 
 ## Recent changes
 
-- **1.3:** local recurrence expansion shows moved, retitled, cancelled and additional occurrences on DAViCal Go.
+- **1.3:** local recurrence expansion honors edits, cancellations and extra occurrences on DAViCal Go. Refreshes fetch only changed resources, and unreadable series are counted on the image.
 - **1.2:** larger event titles, times below titles, and a week strip inspired by KashCal's agenda layout. The reserved area for Bigme's native clock is unchanged.
 - **1.1:** existing images stay published during updates, with recovery for a pending image left by an interrupted older update. Background setup is documented above.
 
 ## Privacy
 
-The app only reads CalDAV using `REPORT`. It does not modify calendars, write Android CalendarProvider, or read another calendar app's private database. It does not request calendar, contacts or broad media/storage access. Android WorkManager supplies network-state, wake-lock and boot scheduling permissions in addition to Internet access.
+The app reads CalDAV using `PROPFIND` and `REPORT`. It does not modify calendars, write Android CalendarProvider, or read another calendar app's private database. It does not request calendar, contacts or broad media/storage access. Android WorkManager supplies network-state, wake-lock and boot scheduling permissions in addition to Internet access.
 
-Credentials and cached events are encrypted with an Android Keystore key and excluded from backups. HTTPS uses normal certificate and hostname checks; redirects never receive credentials. There is no analytics or event/credential logging.
+Credentials, raw calendar resources with their hrefs and validators (including historical events), and the expanded agenda are encrypted with an Android Keystore key and excluded from backups. HTTPS uses normal certificate and hostname checks, and the app blocks redirects. There is no analytics or event/credential logging.
 
 **The generated PNG is shared media:** event titles can be seen in the gallery and on the locked phone. A recovery copy is also stored privately by the app.
 
@@ -79,7 +81,7 @@ adb install .ai/build/app/outputs/apk/debug/app-debug.apk
 
 Application ID: `one.jiri.bigmeagenda`. Build outputs and reports go to `.ai/build/`. The debug APK is for local installation; keep the same signing key when updating an existing installation.
 
-Tests use synthetic calendars, local HTTPS servers and Robolectric. They do not need an account, phone or emulator. Coverage includes recurrence exceptions, time zones and DST, XML/TLS failures, rendering, cache serialization, cancelled boundary work and recovery of a stable MediaStore image.
+Tests use synthetic calendars, local HTTPS servers and Robolectric. They do not need an account, phone or emulator. Coverage includes incremental refreshes, recurrence exceptions, time zones and DST, XML/TLS failures, rendering, cache migration, cancelled boundary work and recovery of a stable MediaStore image.
 
 ## License
 
