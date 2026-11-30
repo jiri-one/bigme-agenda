@@ -9,10 +9,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import okio.Utf8;
 
 record CalendarCache(String ctag, Map<String, CalendarCache.Resource> resources) {
     static final int MAX_RESOURCES = 20_000;
-    static final int MAX_BYTES = 32 * 1024 * 1024;
+    static final int MAX_BYTES = 8 * 1024 * 1024;
 
     record Resource(String etag, String data) {}
 
@@ -20,8 +21,13 @@ record CalendarCache(String ctag, Map<String, CalendarCache.Resource> resources)
         resources = Collections.unmodifiableMap(new LinkedHashMap<>(resources));
     }
 
-    byte[] encodeIfFits(CalendarConfig config) throws IOException {
-        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+    byte[] encode(CalendarConfig config) throws IOException {
+        if (resources.size() > MAX_RESOURCES) throw new AgendaException(AgendaException.Reason.SIZE);
+        int remainingBytes = MAX_BYTES - headerSize(config.url, config.user, ctag);
+        for (var entry : resources.entrySet()) {
+            remainingBytes = admit(remainingBytes, entry.getKey(), entry.getValue());
+        }
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream(MAX_BYTES - remainingBytes);
         try (DataOutputStream out = new DataOutputStream(buffer)) {
             out.writeInt(1);
             out.writeUTF(config.url);
@@ -32,13 +38,13 @@ record CalendarCache(String ctag, Map<String, CalendarCache.Resource> resources)
                 write(out, entry.getKey());
                 write(out, entry.getValue().etag());
                 write(out, entry.getValue().data());
-                if (buffer.size() > MAX_BYTES) return null;
             }
         }
         return buffer.toByteArray();
     }
 
     static CalendarCache decode(CalendarConfig config, byte[] bytes) throws IOException {
+        if (bytes.length > MAX_BYTES) throw new AgendaException(AgendaException.Reason.SIZE);
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes))) {
             if (in.readInt() != 1) throw new IOException("calendar cache version");
             String url = in.readUTF();
@@ -56,6 +62,28 @@ record CalendarCache(String ctag, Map<String, CalendarCache.Resource> resources)
             if (in.read() != -1) throw new IOException("calendar cache trailing data");
             return new CalendarCache(ctag.isEmpty() ? null : ctag, resources);
         }
+    }
+
+    static int headerSize(String url, String user, String ctag) {
+        long tagSize = ctag == null ? 0 : Utf8.size(ctag);
+        return Math.toIntExact(3 * Integer.BYTES + modifiedUtfSize(url) + modifiedUtfSize(user) + tagSize);
+    }
+
+    static int admit(int remainingBytes, String path, Resource resource) throws AgendaException {
+        long size = 3 * Integer.BYTES + Utf8.size(path) + Utf8.size(resource.etag()) + Utf8.size(resource.data());
+        if (size > remainingBytes) throw new AgendaException(AgendaException.Reason.SIZE);
+        return remainingBytes - (int) size;
+    }
+
+    private static int modifiedUtfSize(String value) {
+        int size = Short.BYTES;
+        for (int i = 0; i < value.length(); i++) {
+            char character = value.charAt(i);
+            if (character >= 1 && character <= 0x7f) size++;
+            else if (character <= 0x7ff) size += 2;
+            else size += 3;
+        }
+        return size;
     }
 
     private static void write(DataOutputStream out, String value) throws IOException {

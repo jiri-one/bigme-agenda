@@ -3,6 +3,7 @@ package one.jiri.bigmeagenda;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -134,14 +135,21 @@ final class RecurrenceExpansion {
             if (last.isBefore(earliest)) return;
         }
 
+        int remainingSteps = MAX_RULE_STEPS;
+        boolean seek = count == null && earliest.isAfter(first.local());
+        if (seek) {
+            long steps = seekSteps(rule, first.local(), earliest);
+            if (steps >= remainingSteps) throw new AgendaException(AgendaException.Reason.SIZE);
+            remainingSteps -= (int) steps;
+        }
+
         // Resolve wall times here so DST gaps do not consume COUNT and folds use the first offset.
         rule.setUntil(null);
         EventTime.Kind kind = first.value().kind;
         RecurrenceRuleIterator iterator = rule.iterator(wall(first.local(), kind));
-        if (count == null && earliest.isAfter(first.local())) iterator.fastForward(wall(earliest, kind));
+        if (seek) iterator.fastForward(wall(earliest, kind));
 
         int occurrences = 1;
-        int remainingSteps = MAX_RULE_STEPS;
         while (iterator.hasNext()) {
             if (--remainingSteps < 0) throw new AgendaException(AgendaException.Reason.SIZE);
             LocalDateTime next = local(iterator.nextDateTime());
@@ -158,6 +166,20 @@ final class RecurrenceExpansion {
             addBase(series, visible, excluded, start, end);
             if (count != null && ++occurrences >= count) break;
         }
+    }
+
+    private static long seekSteps(RecurrenceRule rule, LocalDateTime start, LocalDateTime target) {
+        ChronoUnit unit = switch (rule.getFreq()) {
+            case YEARLY -> ChronoUnit.YEARS;
+            case MONTHLY -> ChronoUnit.MONTHS;
+            case WEEKLY -> ChronoUnit.WEEKS;
+            case DAILY -> ChronoUnit.DAYS;
+            case HOURLY -> ChronoUnit.HOURS;
+            case MINUTELY -> ChronoUnit.MINUTES;
+            case SECONDLY -> ChronoUnit.SECONDS;
+        };
+        // lib-recur can advance one frequency interval at a time, including the final partial interval.
+        return unit.between(start, target) / rule.getInterval() + 1;
     }
 
     private static boolean pastRuleEnd(DateTime until, LocalDateTime wall, Instant instant) {

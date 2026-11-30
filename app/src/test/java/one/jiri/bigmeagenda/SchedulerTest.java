@@ -83,7 +83,6 @@ public class SchedulerTest {
         @Implementation protected void __constructor__(Context context) {}
         @Implementation protected CalendarConfig config() { return config; }
         @Implementation protected void saveConfig(CalendarConfig value) { config = value; }
-        @Implementation protected AgendaSnapshot snapshot() { return snapshot; }
         @Implementation protected void clearCalendar() {
             snapshot = null;
             calendar = null;

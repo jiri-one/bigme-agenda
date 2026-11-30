@@ -116,4 +116,20 @@ public class RecurrenceTest {
         assertEquals(5, result.skipped());
         assertEquals(List.of("2026-11-02T10:00:00Z", "2026-11-03T10:00:00Z"), starts(result.events()));
     }
+
+    @Test public void chargesHistoricalSeekForASparseRuleWithoutCount() {
+        String historical = calendar(event("old", "DTSTART:20260101T090000Z\r\n"
+                + "RRULE:FREQ=MINUTELY;BYHOUR=9;BYMINUTE=0\r\n"));
+        String upcoming = calendar(event("valid", "DTSTART:20261102T100000Z\r\n"));
+        IcsParser.Result result = new IcsParser().parse(List.of(historical, upcoming), PRAGUE,
+                Instant.parse("2026-11-02T00:00:00Z"), Instant.parse("2026-11-09T00:00:00Z"));
+        assertEquals(1, result.skipped());
+        assertEquals(List.of("2026-11-02T10:00:00Z"), starts(result.events()));
+    }
+
+    @Test public void preservesTheIntervalPhaseWhenSeekingWithinBudget() throws Exception {
+        String source = calendar(event("phased", "DTSTART:20261101T012345Z\r\nRRULE:FREQ=HOURLY;INTERVAL=7\r\n"));
+        assertEquals(List.of("2026-11-08T01:23:45Z", "2026-11-08T08:23:45Z", "2026-11-08T15:23:45Z",
+                "2026-11-08T22:23:45Z"), starts(parse(List.of(source), "2026-11-08T00:00:00Z", "2026-11-09T00:00:00Z")));
+    }
 }

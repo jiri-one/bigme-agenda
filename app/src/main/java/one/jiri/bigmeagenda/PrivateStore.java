@@ -41,12 +41,15 @@ public final class PrivateStore {
         byte[] value = bytes.toByteArray();
         try { write("config", value); } finally { Arrays.fill(value, (byte) 0); }
     }
-    public AgendaSnapshot snapshot() throws IOException, GeneralSecurityException {
+    public AgendaSnapshot snapshot(CalendarConfig config) throws IOException, GeneralSecurityException {
+        if (config == null) return null;
         byte[] value = read("events");
         if (value == null) return null;
-        try { return SnapshotCodec.decode(value); } finally { Arrays.fill(value, (byte) 0); }
+        try { return SnapshotCodec.decode(config, value); } finally { Arrays.fill(value, (byte) 0); }
     }
-    public void saveSnapshot(AgendaSnapshot snapshot) throws IOException, GeneralSecurityException { write("events", SnapshotCodec.encode(snapshot)); }
+    public void saveSnapshot(CalendarConfig config, AgendaSnapshot snapshot) throws IOException, GeneralSecurityException {
+        write("events", SnapshotCodec.encode(config, snapshot));
+    }
     CalendarCache calendar(CalendarConfig config) throws GeneralSecurityException {
         try {
             byte[] value = read("calendar", CalendarCache.MAX_BYTES + 29);
@@ -59,8 +62,7 @@ public final class PrivateStore {
     }
 
     void saveCalendar(CalendarConfig config, CalendarCache calendar) throws IOException, GeneralSecurityException {
-        byte[] value = calendar.encodeIfFits(config);
-        if (value == null) return;
+        byte[] value = calendar.encode(config);
         try { write("calendar", value); }
         finally { Arrays.fill(value, (byte) 0); }
     }

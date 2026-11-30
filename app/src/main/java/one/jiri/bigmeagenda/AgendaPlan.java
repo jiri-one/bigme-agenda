@@ -42,9 +42,13 @@ public final class AgendaPlan {
         List<Row> rows = new ArrayList<>();
         rows.add(new Row(MONTH.format(today).toUpperCase(CS), Style.HEADER));
         rows.add(new Row("", Style.WEEK));
+        boolean staleZone = snapshot != null && !snapshot.matchesZone(zone);
         if (snapshot == null) {
             rows.add(new Row("Kalendář zatím není načtený.", Style.NOTE));
             rows.add(new Row("Otevřete Bigme Agenda a uložte přihlášení.", Style.EVENT));
+        } else if (staleZone) {
+            rows.add(new Row("Změna časového pásma", Style.EVENT));
+            rows.add(new Row("Obnovte kalendář.", Style.NOTE));
         } else {
             for (int i = 0; i < 7; i++) {
                 LocalDate day = today.plusDays(i);
@@ -66,10 +70,11 @@ public final class AgendaPlan {
                 for (AgendaEvent event : selected) rows.add(new Row(event.title, label(event, day, now, zone), Style.EVENT));
             }
         }
-        boolean incomplete = snapshot != null && today.plusDays(7).atStartOfDay(zone).toInstant().isAfter(snapshot.coverageEnd);
+        boolean incomplete = snapshot != null && !staleZone
+                && today.plusDays(7).atStartOfDay(zone).toInstant().isAfter(snapshot.coverageEnd);
         String footer = incomplete ? "Starší data · obnovte kalendář" : "";
         int footerHeight = sizer.height("Další položky: 9999 · Starší data", Style.NOTE) + 16;
-        String skipped = snapshot == null ? "" : skippedNote(snapshot.skipped);
+        String skipped = snapshot == null || staleZone ? "" : skippedNote(snapshot.skipped);
         int skippedHeight = skipped.isEmpty() ? 0 : sizer.height(skipped, Style.NOTE) + 8;
         int limit = HEIGHT - MARGIN - footerHeight - skippedHeight;
         List<Block> blocks = new ArrayList<>();
@@ -112,7 +117,7 @@ public final class AgendaPlan {
     }
     public static Instant nextChange(AgendaSnapshot snapshot, Instant now, ZoneId zone) {
         Instant next = now.atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant();
-        if (snapshot != null) for (AgendaEvent event : snapshot.events) {
+        if (snapshot != null && snapshot.matchesZone(zone)) for (AgendaEvent event : snapshot.events) {
             Instant start = event.start.instant(zone), end = event.end.instant(zone);
             if (start.isAfter(now) && start.isBefore(next)) next = start;
             if (end.isAfter(now) && end.isBefore(next)) next = end;

@@ -7,7 +7,6 @@ import java.security.GeneralSecurityException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
-import java.util.stream.Collectors;
 import java.util.function.BooleanSupplier;
 
 public final class AgendaRepository {
@@ -41,20 +40,16 @@ public final class AgendaRepository {
                 catch (IOException e) { throw new AgendaException(AgendaException.Reason.STORAGE); }
                 if (config == null) { status("unconfigured"); return false; }
                 status("fetching");
-                ZoneId zone = ZoneId.systemDefault();
-                Instant now = Instant.now();
-                LocalDate today = now.atZone(zone).toLocalDate();
-                Instant from = today.minusDays(2).atStartOfDay(zone).toInstant();
-                Instant until = today.plusDays(9).atStartOfDay(zone).toInstant();
                 CalendarCache previous = store.calendar(config);
                 CalendarCache calendar = new CalDavClient().fetch(config, previous);
-                IcsParser.Result result = new IcsParser().parse(calendar.resources().values().stream()
-                        .map(CalendarCache.Resource::data).collect(Collectors.toList()), zone, from, until);
-                AgendaSnapshot snapshot = new AgendaSnapshot(now, today.plusDays(8).atStartOfDay(zone).toInstant(),
-                        result.events(), result.skipped());
+                ZoneId zone = ZoneId.systemDefault();
+                Instant now = Instant.now();
+                AgendaSnapshot snapshot = expand(calendar, now, zone);
                 try {
                     if (calendar != previous) store.saveCalendar(config, calendar);
-                    store.saveSnapshot(snapshot);
+                    store.saveSnapshot(config, snapshot);
+                } catch (AgendaException e) {
+                    throw e;
                 } catch (IOException e) { throw new AgendaException(AgendaException.Reason.STORAGE, true); }
                 boolean changed = render(snapshot, Instant.now(), zone, null, () -> false);
                 state.edit().putLong("last_success", now.toEpochMilli()).apply();
@@ -79,10 +74,12 @@ public final class AgendaRepository {
         synchronized (LOCK) {
             if (!active(boundaryId, stopped)) return false;
             try {
-                AgendaSnapshot snapshot = store.snapshot();
                 CalendarConfig config = store.config();
+                Instant now = Instant.now();
+                ZoneId zone = ZoneId.systemDefault();
+                AgendaSnapshot snapshot = cachedSnapshot(config, zone);
                 if (snapshot == null && config != null) return false;
-                render(snapshot, Instant.now(), ZoneId.systemDefault(), boundaryId, stopped);
+                render(snapshot, now, zone, boundaryId, stopped);
                 if (config != null) Scheduler.ensure(context);
                 return false;
             } catch (IOException | GeneralSecurityException | RuntimeException e) {
@@ -93,9 +90,28 @@ public final class AgendaRepository {
     }
     private void redrawAfterFailure() {
         try {
-            AgendaSnapshot snapshot = store.snapshot();
-            if (snapshot != null) render(snapshot, Instant.now(), ZoneId.systemDefault(), null, () -> false);
-        } catch (IOException | GeneralSecurityException | RuntimeException ignored) { /* Keep the last readable output. */ }
+            ZoneId zone = ZoneId.systemDefault();
+            AgendaSnapshot snapshot = cachedSnapshot(store.config(), zone);
+            if (snapshot != null) render(snapshot, Instant.now(), zone, null, () -> false);
+        } catch (IOException | GeneralSecurityException | RuntimeException ignored) {}
+    }
+    private AgendaSnapshot cachedSnapshot(CalendarConfig config, ZoneId zone) throws IOException, GeneralSecurityException {
+        AgendaSnapshot snapshot = store.snapshot(config);
+        if (snapshot == null || snapshot.matchesZone(zone)) return snapshot;
+        CalendarCache calendar = store.calendar(config);
+        if (calendar == null) return snapshot;
+        AgendaSnapshot expanded = expand(calendar, snapshot.fetchedAt, zone);
+        store.saveSnapshot(config, expanded);
+        return expanded;
+    }
+    private static AgendaSnapshot expand(CalendarCache calendar, Instant fetchedAt, ZoneId zone) {
+        LocalDate day = fetchedAt.atZone(zone).toLocalDate();
+        Instant from = day.minusDays(2).atStartOfDay(zone).toInstant();
+        Instant until = day.plusDays(9).atStartOfDay(zone).toInstant();
+        Iterable<String> sources = () -> calendar.resources().values().stream().map(CalendarCache.Resource::data).iterator();
+        IcsParser.Result result = new IcsParser().parse(sources, zone, from, until);
+        return new AgendaSnapshot(fetchedAt, day.plusDays(8).atStartOfDay(zone).toInstant(),
+                result.events(), result.skipped(), zone);
     }
     private boolean active(String boundaryId, BooleanSupplier stopped) {
         return !stopped.getAsBoolean() && (boundaryId == null || Scheduler.currentBoundary(context, boundaryId));

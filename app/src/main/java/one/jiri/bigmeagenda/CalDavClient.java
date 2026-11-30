@@ -57,28 +57,37 @@ public final class CalDavClient {
         Map<String, CalendarCache.Resource> resources = new LinkedHashMap<>();
         Map<String, String> changed = new LinkedHashMap<>();
         Set<String> seen = new LinkedHashSet<>();
+        int remainingBytes = CalendarCache.MAX_BYTES - CalendarCache.headerSize(url.toString(), user, ctag);
+        boolean collectionFound = false;
         for (DavXml.Item item : exchange(request, "PROPFIND", "1", propfind("<d:resourcetype/><d:getetag/>"))) {
             String path = href(url, item.href());
             if (!seen.add(path)) throw DavXml.invalid();
-            if (path.equals(url.encodedPath()) || item.collection()) continue;
+            if (path.equals(url.encodedPath())) {
+                if (!item.collection()) throw DavXml.invalid();
+                collectionFound = true;
+                continue;
+            }
+            if (item.collection()) continue;
             if (item.etag() == null || item.etag().isEmpty()) throw DavXml.invalid();
+            if (resources.size() == CalendarCache.MAX_RESOURCES) throw new AgendaException(AgendaException.Reason.SIZE);
             CalendarCache.Resource old = previous.get(path);
             if (old != null && old.etag().equals(item.etag())) {
+                remainingBytes = CalendarCache.admit(remainingBytes, path, old);
                 resources.put(path, old);
             } else {
                 resources.put(path, null);
                 changed.put(path, item.etag());
             }
         }
-        if (!seen.contains(url.encodedPath())) throw DavXml.invalid();
-        if (resources.size() > CalendarCache.MAX_RESOURCES) throw new AgendaException(AgendaException.Reason.SIZE);
+        if (!collectionFound) throw DavXml.invalid();
         if (cached != null && changed.isEmpty() && resources.size() == previous.size() && Objects.equals(ctag, cached.ctag())) {
             return cached;
         }
 
         List<String> paths = new ArrayList<>(changed.keySet());
         for (int i = 0; i < paths.size(); i += BATCH_SIZE) {
-            multiget(request, url, paths.subList(i, Math.min(i + BATCH_SIZE, paths.size())), resources);
+            remainingBytes = multiget(request, url, paths.subList(i, Math.min(i + BATCH_SIZE, paths.size())),
+                    resources, remainingBytes);
         }
         for (var entry : changed.entrySet()) {
             // A concurrent edit can make a multiget ETag newer than the listing.
@@ -90,26 +99,28 @@ public final class CalDavClient {
         return new CalendarCache(ctag, resources);
     }
 
-    private void multiget(Request.Builder request, HttpUrl url, List<String> paths,
-                          Map<String, CalendarCache.Resource> resources) throws IOException {
+    private int multiget(Request.Builder request, HttpUrl url, List<String> paths,
+                         Map<String, CalendarCache.Resource> resources, int remainingBytes) throws IOException {
         List<DavXml.Item> items;
         try {
             items = exchange(request, "REPORT", "1", multigetBody(paths));
         } catch (AgendaException e) {
             if (e.reason != AgendaException.Reason.SIZE || paths.size() == 1) throw e;
             int middle = paths.size() / 2;
-            multiget(request, url, paths.subList(0, middle), resources);
-            multiget(request, url, paths.subList(middle, paths.size()), resources);
-            return;
+            int remaining = multiget(request, url, paths.subList(0, middle), resources, remainingBytes);
+            return multiget(request, url, paths.subList(middle, paths.size()), resources, remaining);
         }
         Set<String> missing = new LinkedHashSet<>(paths);
         for (DavXml.Item item : items) {
             String path = href(url, item.href());
             if (!missing.remove(path) || item.collection() || item.etag() == null || item.etag().isEmpty()
                     || item.data() == null) throw DavXml.invalid();
-            resources.put(path, new CalendarCache.Resource(item.etag(), item.data()));
+            CalendarCache.Resource resource = new CalendarCache.Resource(item.etag(), item.data());
+            remainingBytes = CalendarCache.admit(remainingBytes, path, resource);
+            resources.put(path, resource);
         }
         if (!missing.isEmpty()) throw DavXml.invalid();
+        return remainingBytes;
     }
 
     private static String href(HttpUrl collection, String href) throws AgendaException {
@@ -132,6 +143,7 @@ public final class CalDavClient {
             int code = response.code();
             if (code == 401 || code == 403) throw new AgendaException(AgendaException.Reason.AUTH);
             if (code >= 300 && code < 400) throw new AgendaException(AgendaException.Reason.REDIRECT);
+            if (code == 413) throw new AgendaException(AgendaException.Reason.SIZE);
             if (code != 207) throw new AgendaException(AgendaException.Reason.HTTP, code == 429 || code >= 500);
             ResponseBody body = response.body();
             if (body == null) throw DavXml.invalid();

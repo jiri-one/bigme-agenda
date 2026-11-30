@@ -14,7 +14,7 @@ public class CalendarCacheTest {
         String raw = "Příliš žluťoučký\r\n".repeat(5000);
         for (String ctag : new String[]{"tag", null}) {
             CalendarCache cache = new CalendarCache(ctag, Map.of("/calendar/event.ics", new CalendarCache.Resource("W/\"4\"", raw)));
-            byte[] bytes = cache.encodeIfFits(config);
+            byte[] bytes = cache.encode(config);
             assertEquals(cache, CalendarCache.decode(config, bytes));
             assertEquals(cache, CalendarCache.decode(new CalendarConfig(config.url, config.user, "changed"), bytes));
             assertNull(CalendarCache.decode(new CalendarConfig(config.url, "different", "synthetic"), bytes));
@@ -23,7 +23,7 @@ public class CalendarCacheTest {
         }
     }
 
-    @Test public void oversizedRawArchiveLeavesTheInMemoryResourcesUsable() throws Exception {
+    @Test public void oversizedRawArchiveFailsBeforeEncodingOrDecoding() throws Exception {
         CalendarConfig config = new CalendarConfig("https://example.test/calendar/", "user", "synthetic");
         String raw = "x".repeat(CalDavClient.MAX_BYTES / 2);
         Map<String, CalendarCache.Resource> resources = new LinkedHashMap<>();
@@ -31,7 +31,9 @@ public class CalendarCacheTest {
             resources.put("/calendar/" + index + ".ics", new CalendarCache.Resource("\"1\"", raw));
         }
         CalendarCache cache = new CalendarCache("tag", resources);
-        assertNull(cache.encodeIfFits(config));
-        assertEquals(resources, cache.resources());
+        assertEquals(AgendaException.Reason.SIZE,
+                assertThrows(AgendaException.class, () -> cache.encode(config)).reason);
+        assertEquals(AgendaException.Reason.SIZE,
+                assertThrows(AgendaException.class, () -> CalendarCache.decode(config, new byte[CalendarCache.MAX_BYTES + 1])).reason);
     }
 }

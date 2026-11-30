@@ -6,6 +6,7 @@ import static one.jiri.bigmeagenda.DavXmlTest.response;
 import static org.junit.Assert.*;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -158,6 +159,82 @@ public class CalDavClientTest {
             assertEquals("old-tag", cache.ctag());
             assertEquals(3, cache.resources().size());
         }
+    }
+
+    @Test public void deletionRequiresSuccessfulCollectionTypeEvenWhenTheListingIsEmpty() throws Exception {
+        CalendarCache old = cached("old");
+        for (String type : List.of(propstat("<d:resourcetype><d:collection/></d:resourcetype><d:getetag/>", 404),
+                propstat("<d:resourcetype/>", 200))) {
+            ctag("new");
+            enqueue(response("/calendar/", type));
+            assertEquals(AgendaException.Reason.XML,
+                    assertThrows(AgendaException.class, () -> client.fetch(config(), old)).reason);
+            assertEquals("old", old.ctag());
+            assertEquals(3, old.resources().size());
+        }
+        ctag("new");
+        listing("");
+        CalendarCache empty = client.fetch(config(), old);
+        assertEquals("new", empty.ctag());
+        assertTrue(empty.resources().isEmpty());
+        assertEquals(6, server.getRequestCount());
+    }
+
+    @Test public void splitsHttp413AndKeepsTheEntirePreviousCacheIfASingleResourceStillFails() throws Exception {
+        CalendarCache old = cached("old");
+        String changed = "/calendar/change.ics", added = "/calendar/new.ics";
+        for (boolean singleFails : new boolean[]{false, true}) {
+            ctag("new");
+            listing(resource(changed, "2", null) + resource(added, "1", null));
+            server.enqueue(new MockResponse().setResponseCode(413));
+            enqueue(resource(changed, "2", "edited"));
+            if (singleFails) {
+                server.enqueue(new MockResponse().setResponseCode(413));
+                assertEquals(AgendaException.Reason.SIZE,
+                        assertThrows(AgendaException.class, () -> client.fetch(config(), old)).reason);
+                assertEquals("old", old.ctag());
+                assertEquals("old", old.resources().get(changed).data());
+                assertFalse(old.resources().containsKey(added));
+            } else {
+                enqueue(resource(added, "1", "added"));
+                CalendarCache newer = client.fetch(config(), old);
+                assertEquals("edited", newer.resources().get(changed).data());
+                assertEquals("added", newer.resources().get(added).data());
+            }
+            request("PROPFIND", "0");
+            request("PROPFIND", "1");
+            assertTrue(request("REPORT", "1").contains("</d:href><d:href>"));
+            assertFalse(request("REPORT", "1").contains(added));
+            assertFalse(request("REPORT", "1").contains(changed));
+        }
+    }
+
+    @Test public void stopsDownloadingWhenSuccessfulBatchesAndReusedResourcesExceedTheCollectionBudget() throws Exception {
+        String data = "ž".repeat(CalDavClient.MAX_BYTES * 3 / 8);
+        Map<String, CalendarCache.Resource> retained = new LinkedHashMap<>();
+        StringBuilder entries = new StringBuilder();
+        int retainedCount = CalendarCache.MAX_BYTES / (CalDavClient.MAX_BYTES * 3 / 4) - 1;
+        for (int i = 0; i < retainedCount; i++) {
+            String path = "/calendar/old-" + i + ".ics";
+            retained.put(path, new CalendarCache.Resource("\"1\"", data));
+            entries.append(resource(path, "1", null));
+        }
+        CalendarCache old = new CalendarCache("old", retained);
+        String a = "/calendar/a.ics", b = "/calendar/b.ics", c = "/calendar/c.ics";
+        ctag("new");
+        listing(entries + resource(a, "1", null) + resource(b, "1", null) + resource(c, "1", null));
+        String oversized = "x".repeat(CalDavClient.MAX_BYTES + 1);
+        enqueue(oversized);
+        enqueue(resource(a, "1", data));
+        enqueue(oversized);
+        enqueue(resource(b, "1", data));
+        enqueue(resource(c, "1", data));
+
+        assertEquals(AgendaException.Reason.SIZE,
+                assertThrows(AgendaException.class, () -> client.fetch(config(), old)).reason);
+        assertEquals(6, server.getRequestCount());
+        assertEquals("old", old.ctag());
+        assertEquals(retained, old.resources());
     }
 
     @Test public void leavesEmptyCalendarDataForTheResourceParser() throws Exception {
