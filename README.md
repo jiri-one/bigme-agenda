@@ -7,7 +7,7 @@ Bigme's own calendar on the screensaver cannot show such a calendar: it lists at
 ## Requirements
 
 - **HiBreak, Android 14, 824 × 1648 px**, with `com.xrz.standby` 1.13.13. The image size and space reserved for the clock are fixed; other models and firmware are untested.
-- One HTTPS CalDAV **calendar collection** with username/password authentication. The server must support bounded [CalDAV expansion](https://www.rfc-editor.org/rfc/rfc4791.html#section-9.6.5) for recurring events. Tested with DAViCal Go.
+- One HTTPS CalDAV **calendar collection** with username/password authentication. The server must support a CalDAV `calendar-query` REPORT that returns complete VEVENT resources. Tested with DAViCal Go.
 - The app runs on API 29 or newer and targets API 34. Its interface is currently Czech.
 
 ## Setup
@@ -33,7 +33,9 @@ If the URL and username are unchanged, failed fetches keep the last successful c
 
 Saving a different URL or username clears the cached events. The previous PNG and last successful fetch time remain visible until the new source loads successfully; without cached events, the old image cannot be redrawn offline.
 
-The server must expand recurrence rules and exceptions. Expanded responses must omit `VTIMEZONE` definitions; these are rejected before the calendar library interprets them. Unexpanded rules, unknown time zones, malformed calendar data and incomplete CalDAV responses are reported as errors rather than an empty calendar. Responses are bounded to 2 MiB after decompression and 4,000 occurrences.
+The app downloads the collection’s event resources and expands recurrences for the agenda window on the phone. It applies EXDATE and RDATE, including RDATE periods, and displays moved and retitled single occurrences. Cancelled occurrences disappear. All-day events keep their calendar dates. The app uses the device’s time zone database for recognized TZIDs, including when the resource contains an embedded VTIMEZONE.
+
+The entire REPORT response is limited to 2 MiB after decompression, with a limit of 4,000 source VEVENTs and 4,000 occurrences in the fetched window. Expansion also has a work limit for dense or long-running rules. These limits include the historical event data returned by the server where applicable, so a large collection can exceed them even in a quiet week. Unknown TZIDs, `RECURRENCE-ID;RANGE=THISANDFUTURE`, legacy EXRULE, malformed calendar data and incomplete CalDAV responses produce an error and preserve the last successful agenda.
 
 Existing-image writes through MediaStore are **not atomic for Bigme's direct file reader**. A reader can briefly encounter an incomplete write; the app keeps a private last-good copy for recovery. Updates keep the existing image published. Only a newly created image is hidden as pending until its first write finishes.
 
@@ -54,6 +56,7 @@ If Bigme shows its stock logo instead of the agenda, open Bigme Agenda and press
 
 ## Recent changes
 
+- **1.3:** local recurrence expansion shows moved, retitled, cancelled and additional occurrences on DAViCal Go.
 - **1.2:** larger event titles, times below titles, and a week strip inspired by KashCal's agenda layout. The reserved area for Bigme's native clock is unchanged.
 - **1.1:** existing images stay published during updates, with recovery for a pending image left by an interrupted older update. Background setup is documented above.
 

@@ -3,7 +3,6 @@ package one.jiri.bigmeagenda;
 import static org.junit.Assert.*;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.time.Instant;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPOutputStream;
 import okhttp3.OkHttpClient;
@@ -22,7 +21,6 @@ import org.junit.Test;
 public class CalDavClientTest {
     private MockWebServer server;
     private CalDavClient client;
-    private final Instant from = Instant.parse("2026-11-03T00:00:00Z"), until = Instant.parse("2026-11-10T00:00:00Z");
     @Before public void setup() throws Exception {
         HeldCertificate certificate = new HeldCertificate.Builder().addSubjectAlternativeName("localhost").build();
         HandshakeCertificates serverTls = new HandshakeCertificates.Builder().heldCertificate(certificate).build();
@@ -32,15 +30,17 @@ public class CalDavClientTest {
     }
     @After public void cleanup() throws Exception { server.shutdown(); }
     private CalendarConfig config() throws Exception { return new CalendarConfig(server.url("/calendar/").toString(), "test", "synthetic"); }
-    @Test public void sendsOnlyReportWithBoundedExpansionAndDepthOne() throws Exception {
+    @Test public void requestsFullEventResourcesWithOneReadOnlyReport() throws Exception {
         server.enqueue(new MockResponse().setResponseCode(207).setBody(DavXmlTest.multistatus("")));
-        assertTrue(client.fetch(config(), from, until).isEmpty());
+        assertTrue(client.fetch(config()).isEmpty());
         RecordedRequest request = server.takeRequest(1, TimeUnit.SECONDS);
         assertNotNull(request); assertEquals("REPORT", request.getMethod()); assertEquals("1", request.getHeader("Depth"));
-        assertEquals("BigmeAgenda/1.2 (Android; CalDAV)", request.getHeader("User-Agent"));
+        assertEquals("BigmeAgenda/1.3 (Android; CalDAV)", request.getHeader("User-Agent"));
         String body = request.getBody().readUtf8();
-        assertTrue(body.contains("<c:expand start=\"20261103T000000Z\" end=\"20261110T000000Z\"/>"));
-        assertTrue(body.contains("<c:time-range start=\"20261103T000000Z\" end=\"20261110T000000Z\"/>"));
+        assertTrue(body.contains("<c:calendar-data/>"));
+        assertTrue(body.contains("<c:comp-filter name=\"VEVENT\"/>"));
+        assertFalse(body.contains("c:expand"));
+        assertFalse(body.contains("c:time-range"));
         assertEquals(1, server.getRequestCount());
     }
     @Test public void redirectsNeverForwardCredentialsOrGenerateFollowUpRequests() throws Exception {
@@ -48,7 +48,7 @@ public class CalDavClientTest {
             other.start();
             for (String target : new String[]{other.url("/other/").toString(), server.url("/other/").toString()}) {
                 server.enqueue(new MockResponse().setResponseCode(307).setHeader("Location", target));
-                AgendaException error = assertThrows(AgendaException.class, () -> client.fetch(config(), from, until));
+                AgendaException error = assertThrows(AgendaException.class, () -> client.fetch(config()));
                 assertEquals(AgendaException.Reason.REDIRECT, error.reason);
             }
             assertEquals(0, other.getRequestCount()); assertEquals(2, server.getRequestCount());
@@ -57,7 +57,7 @@ public class CalDavClientTest {
     @Test public void reportsAuthAndNon207FailuresWithoutLeakingBody() throws Exception {
         for (int status : new int[]{200, 401, 403, 429, 500, 503}) {
             server.enqueue(new MockResponse().setResponseCode(status).setBody("synthetic private server error"));
-            AgendaException error = assertThrows(AgendaException.class, () -> client.fetch(config(), from, until));
+            AgendaException error = assertThrows(AgendaException.class, () -> client.fetch(config()));
             assertFalse(error.getMessage().contains("private"));
             assertEquals(status == 429 || status >= 500, error.retryable);
         }
@@ -66,7 +66,7 @@ public class CalDavClientTest {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (GZIPOutputStream gzip = new GZIPOutputStream(bytes)) { gzip.write(new byte[CalDavClient.MAX_BYTES + 1]); }
         server.enqueue(new MockResponse().setResponseCode(207).setHeader("Content-Encoding", "gzip").setBody(new Buffer().write(bytes.toByteArray())));
-        AgendaException error = assertThrows(AgendaException.class, () -> client.fetch(config(), from, until));
+        AgendaException error = assertThrows(AgendaException.class, () -> client.fetch(config()));
         assertEquals(AgendaException.Reason.SIZE, error.reason);
     }
     @Test public void responseSizeBoundaryIncludesLastByte() throws Exception {
@@ -74,7 +74,7 @@ public class CalDavClientTest {
         assertThrows(AgendaException.class, () -> CalDavClient.readBounded(new ByteArrayInputStream(new byte[CalDavClient.MAX_BYTES + 1])));
     }
     @Test public void defaultClientRejectsUntrustedCertificates() throws Exception {
-        assertThrows(java.io.IOException.class, () -> new CalDavClient().fetch(config(), from, until));
+        assertThrows(java.io.IOException.class, () -> new CalDavClient().fetch(config()));
         assertEquals(0, server.getRequestCount());
     }
     @Test public void configRejectsCleartextCredentialsQueriesAndNonCollectionPaths() {

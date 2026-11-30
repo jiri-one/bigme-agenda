@@ -44,9 +44,10 @@ public final class AgendaRepository {
                 ZoneId zone = ZoneId.systemDefault();
                 Instant now = Instant.now();
                 LocalDate today = now.atZone(zone).toLocalDate();
-                List<String> data = new CalDavClient().fetch(config, today.minusDays(2).atStartOfDay(zone).toInstant(),
-                        today.plusDays(9).atStartOfDay(zone).toInstant());
-                List<AgendaEvent> events = new IcsParser().parseExpanded(data, zone);
+                Instant from = today.minusDays(2).atStartOfDay(zone).toInstant();
+                Instant until = today.plusDays(9).atStartOfDay(zone).toInstant();
+                List<String> data = new CalDavClient().fetch(config);
+                List<AgendaEvent> events = new IcsParser().parse(data, zone, from, until);
                 AgendaSnapshot snapshot = new AgendaSnapshot(now, today.plusDays(8).atStartOfDay(zone).toInstant(), events);
                 try { store.saveSnapshot(snapshot); }
                 catch (IOException e) { throw new AgendaException(AgendaException.Reason.STORAGE, true); }

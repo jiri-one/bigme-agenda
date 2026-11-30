@@ -4,7 +4,6 @@ import static org.junit.Assert.*;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
-import java.util.Arrays;
 import java.util.List;
 import org.junit.Test;
 
@@ -12,7 +11,10 @@ public class IcsParserTest {
     private final ZoneId prague = ZoneId.of("Europe/Prague");
     static String calendar(String events) { return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//BigmeAgenda Tests//CS\r\n" + events + "END:VCALENDAR\r\n"; }
     static String event(String uid, String body) { return "BEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20261101T080000Z\r\n" + body + "END:VEVENT\r\n"; }
-    private List<AgendaEvent> parse(String source) throws Exception { return new IcsParser().parseExpanded(List.of(calendar(source)), prague); }
+    private List<AgendaEvent> parse(String source) throws Exception { return parseCalendars(List.of(calendar(source))); }
+    private List<AgendaEvent> parseCalendars(List<String> calendars) throws Exception {
+        return new IcsParser().parse(calendars, prague, Instant.parse("2026-01-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z"));
+    }
     @Test public void unfoldsAndUnescapesCzechTitle() throws Exception {
         AgendaEvent event = parse(event("1", "DTSTART:20261103T080000Z\r\nSUMMARY:Porada\\, plán\\; podzim\\nDruhý "+
                 "\r\n řádek\\\\konec\r\n")).get(0);
@@ -30,18 +32,19 @@ public class IcsParserTest {
         assertEquals(Instant.parse("2026-03-28T11:00:00Z"), event.start.instant(ZoneId.of("America/New_York")));
         assertEquals(Instant.parse("2026-03-29T10:00:00Z"), event.end.instant(prague));
     }
-    @Test public void rejectsEmbeddedTimezoneInExpandedResponse() {
+    @Test public void rejectsUnsupportedCustomTimezone() {
         String zone = "BEGIN:VTIMEZONE\r\nTZID:Custom/Test\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n"
                 + "TZOFFSETFROM:+0230\r\nTZOFFSETTO:+0230\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n";
-        AgendaException error = assertThrows(AgendaException.class, () -> parse(zone + event("z", "DTSTART:20261103T080000Z\r\n")));
-        assertEquals(AgendaException.Reason.EXPANSION, error.reason);
+        AgendaException error = assertThrows(AgendaException.class,
+                () -> parse(zone + event("z", "DTSTART;TZID=Custom/Test:20261103T080000\r\n")));
+        assertEquals(AgendaException.Reason.ICS, error.reason);
     }
-    @Test(timeout = 2000) public void rejectsTimezoneRecurrenceBeforeItsExpansionIncludingFoldedNames() {
+    @Test(timeout = 2000) public void doesNotExpandEmbeddedTimezoneRules() throws Exception {
         for (String begin : List.of("BEGIN:VTIMEZONE", "begin:vtimezone", "BE\r\n GIN:VTIMEZONE", "BEGIN:VTI\r\n MEZONE")) {
-            String zone = begin + "\r\nTZID:Synthetic\r\nBEGIN:STANDARD\r\nDTSTART:20260101T000000\r\n"
+            String zone = begin + "\r\nTZID:Europe/Prague\r\nBEGIN:STANDARD\r\nDTSTART:20260101T000000\r\n"
                     + "TZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nRRULE:FREQ=SECONDLY\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n";
-            AgendaException error = assertThrows(AgendaException.class, () -> parse(zone + event("z", "DTSTART:20261103T080000Z\r\n")));
-            assertEquals(AgendaException.Reason.EXPANSION, error.reason);
+            List<AgendaEvent> events = parse(zone + event("z", "DTSTART;TZID=Europe/Prague:20261103T080000\r\n"));
+            assertEquals(Instant.parse("2026-11-03T07:00:00Z"), events.get(0).start.instant(prague));
         }
     }
     @Test public void timezoneWordsInEventTextAreHarmless() throws Exception {
@@ -55,7 +58,7 @@ public class IcsParserTest {
         assertTrue(events.get(0).allDay());
         assertEquals(EventTime.date(LocalDate.of(2026,11,5)).value, events.get(1).end.value);
     }
-    @Test public void expandedFirstOccurrenceMayOmitRecurrenceId() throws Exception {
+    @Test public void resourceWithFirstOccurrenceAndDetachedInstance() throws Exception {
         List<AgendaEvent> events = parse(event("series", "DTSTART:20261103T080000Z\r\nDURATION:PT1H\r\n")
                 + event("series", "DTSTART:20261104T080000Z\r\nRECURRENCE-ID:20261104T080000Z\r\nDURATION:PT1H\r\n"));
         assertEquals(2, events.size());
@@ -71,7 +74,7 @@ public class IcsParserTest {
     @Test public void deduplicatesUidAndActualStartAcrossResources() throws Exception {
         String first = calendar(event("s", "DTSTART:20261103T080000Z\r\nSUMMARY:Staré\r\n"));
         String newer = calendar(event("s", "DTSTART:20261103T080000Z\r\nSEQUENCE:2\r\nSUMMARY:Nové\r\n"));
-        List<AgendaEvent> events = new IcsParser().parseExpanded(Arrays.asList(first, newer, newer), prague);
+        List<AgendaEvent> events = parseCalendars(List.of(first, newer, newer));
         assertEquals(1, events.size()); assertEquals("Nové", events.get(0).title);
     }
     @Test public void movedOccurrenceCanShareStartWithAnotherOccurrence() throws Exception {
@@ -85,10 +88,10 @@ public class IcsParserTest {
     @Test public void unrelatedEventsAtSameTimeRemainSeparate() throws Exception {
         assertEquals(2, parse(event("a", "DTSTART:20261103T080000Z\r\n") + event("b", "DTSTART:20261103T080000Z\r\n")).size());
     }
-    @Test public void rejectsUnexpandedRulesDatesAndRangeInsteadOfLosingOccurrences() throws Exception {
-        for (String property : List.of("RRULE:FREQ=DAILY", "RDATE:20261104T080000Z", "EXDATE:20261104T080000Z",
-                "RECURRENCE-ID;RANGE=THISANDFUTURE:20261103T080000Z")) {
-            AgendaException error = assertThrows(AgendaException.class, () -> parse(event("s", "DTSTART:20261103T080000Z\r\n" + property + "\r\n")));
+    @Test public void rejectsUnsupportedRangeAndExrule() {
+        for (String property : List.of("EXRULE:FREQ=DAILY", "RECURRENCE-ID;RANGE=THISANDFUTURE:20261103T080000Z")) {
+            AgendaException error = assertThrows(AgendaException.class,
+                    () -> parse(event("s", "DTSTART:20261103T080000Z\r\n" + property + "\r\n")));
             assertEquals(AgendaException.Reason.EXPANSION, error.reason);
         }
     }
@@ -97,7 +100,7 @@ public class IcsParserTest {
                 "DTSTART;VALUE=DATE:20261103\r\nDTEND:20261103T090000Z\r\n")) {
             assertThrows(AgendaException.class, () -> parse(event("x", body)));
         }
-        assertThrows(AgendaException.class, () -> new IcsParser().parseExpanded(List.of("BEGIN:VCALENDAR\nBEGIN:VEVENT\n"), prague));
+        assertThrows(AgendaException.class, () -> parseCalendars(List.of("BEGIN:VCALENDAR\nBEGIN:VEVENT\n")));
     }
     @Test public void zeroDurationHasNoInventedHour() throws Exception {
         AgendaEvent event = parse(event("point", "DTSTART:20261103T080000Z\r\n")).get(0);

@@ -4,9 +4,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.time.Instant;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import okhttp3.Credentials;
@@ -19,7 +16,6 @@ import okhttp3.ResponseBody;
 
 public final class CalDavClient {
     public static final int MAX_BYTES = 2 * 1024 * 1024;
-    private static final DateTimeFormatter UTC = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
     private final OkHttpClient client;
 
     public CalDavClient() { this(new OkHttpClient()); }
@@ -28,12 +24,12 @@ public final class CalDavClient {
                 .retryOnConnectionFailure(false).connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS).build();
     }
-    public List<String> fetch(CalendarConfig config, Instant from, Instant until) throws IOException {
+    public List<String> fetch(CalendarConfig config) throws IOException {
         Request request = new Request.Builder().url(config.url)
-                .header("User-Agent", "BigmeAgenda/1.2 (Android; CalDAV)")
+                .header("User-Agent", "BigmeAgenda/1.3 (Android; CalDAV)")
                 .header("Authorization", Credentials.basic(config.user, config.password, StandardCharsets.UTF_8))
                 .header("Depth", "1").header("Accept", "application/xml, text/xml")
-                .method("REPORT", RequestBody.create(report(from, until), MediaType.get("application/xml; charset=utf-8")))
+                .method("REPORT", RequestBody.create(report(), MediaType.get("application/xml; charset=utf-8")))
                 .build();
         try (Response response = client.newCall(request).execute()) {
             int code = response.code();
@@ -46,14 +42,12 @@ public final class CalDavClient {
             return DavXml.calendars(readBounded(body.byteStream()));
         }
     }
-    static String report(Instant from, Instant until) {
-        if (!until.isAfter(from)) throw new IllegalArgumentException("range");
-        String range = " start=\"" + UTC.format(from) + "\" end=\"" + UTC.format(until) + "\"";
+    static String report() {
         return "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
                 + "<c:calendar-query xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">"
-                + "<d:prop><c:calendar-data><c:expand" + range + "/></c:calendar-data></d:prop>"
-                + "<c:filter><c:comp-filter name=\"VCALENDAR\"><c:comp-filter name=\"VEVENT\">"
-                + "<c:time-range" + range + "/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>";
+                + "<d:prop><c:calendar-data/></d:prop>"
+                + "<c:filter><c:comp-filter name=\"VCALENDAR\"><c:comp-filter name=\"VEVENT\"/>"
+                + "</c:comp-filter></c:filter></c:calendar-query>";
     }
     static byte[] readBounded(InputStream input) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();

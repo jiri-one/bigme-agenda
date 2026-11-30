@@ -21,10 +21,10 @@
     <string name="status_auth">Přístup zamítnut. Ověřte jméno, heslo a právo číst kalendář. Poslední agenda zůstává.</string>
     <string name="status_redirect">Server přesměrovává. Zadejte přímo konečnou HTTPS adresu kolekce; přihlášení se nepřeposílá.</string>
     <string name="status_http">Server nevrátil úplnou odpověď CalDAV 207. Poslední agenda zůstává.</string>
-    <string name="status_size">Odpověď překročila bezpečný limit. Poslední agenda zůstává.</string>
+    <string name="status_size">Kalendář překročil bezpečný limit. Poslední agenda zůstává.</string>
     <string name="status_xml">Odpověď CalDAV je neplatná nebo neúplná. Poslední agenda zůstává.</string>
     <string name="status_ics">Kalendář obsahuje neplatná data nebo neznámé časové pásmo. Poslední agenda zůstává.</string>
-    <string name="status_expansion">Odpověď serveru obsahuje nerozvinuté opakování nebo definice časových pásem (VTIMEZONE). Poslední agenda zůstává.</string>
+    <string name="status_expansion">Kalendář používá nepodporovaný typ opakování. Poslední agenda zůstává.</string>
     <string name="status_storage">Uložení nebo dešifrování se nezdařilo. Ověřte volné místo; při ztrátě klíče zadejte heslo znovu.</string>
     <string name="status_network">Připojení nebo ověření TLS se nezdařilo. Poslední agenda zůstává a cache se může dál překreslovat.</string>
     <string name="status_config">Zadejte HTTPS adresu kolekce končící lomítkem, bez hesla či parametrů v URL, jméno a heslo.</string>
