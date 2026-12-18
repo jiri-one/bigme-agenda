@@ -41,7 +41,7 @@ public final class CalDavClient {
 
     CalendarCache fetch(HttpUrl url, String user, String password, CalendarCache cached) throws IOException {
         Request.Builder request = new Request.Builder().url(url)
-                .header("User-Agent", "BigmeAgenda/1.3 (Android; CalDAV)")
+                .header("User-Agent", "BigmeAgenda/1.4 (Android; CalDAV)")
                 .header("Authorization", Credentials.basic(user, password, StandardCharsets.UTF_8))
                 .header("Accept", "application/xml, text/xml");
         List<DavXml.Item> tags = exchange(request, "PROPFIND", "0", propfind("<s:getctag/>"));

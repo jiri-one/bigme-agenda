@@ -5,7 +5,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -62,6 +66,19 @@ record CalendarCache(String ctag, Map<String, CalendarCache.Resource> resources)
             if (in.read() != -1) throw new IOException("calendar cache trailing data");
             return new CalendarCache(ctag.isEmpty() ? null : ctag, resources);
         }
+    }
+
+    String digest() {
+        MessageDigest digest;
+        try { digest = MessageDigest.getInstance("SHA-256"); }
+        catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+        ByteBuffer length = ByteBuffer.allocate(Integer.BYTES);
+        for (Resource resource : resources.values()) {
+            byte[] data = resource.data().getBytes(StandardCharsets.UTF_8);
+            digest.update(length.putInt(0, data.length).array());
+            digest.update(data);
+        }
+        return Base64.getEncoder().encodeToString(digest.digest());
     }
 
     static int headerSize(String url, String user, String ctag) {

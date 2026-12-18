@@ -60,7 +60,7 @@ public class CalDavClientTest {
         assertEquals("/calendar/", request.getPath());
         assertEquals(method, request.getMethod());
         assertEquals(depth, request.getHeader("Depth"));
-        assertEquals("BigmeAgenda/1.3 (Android; CalDAV)", request.getHeader("User-Agent"));
+        assertEquals("BigmeAgenda/1.4 (Android; CalDAV)", request.getHeader("User-Agent"));
         return request.getBody().readUtf8();
     }
 

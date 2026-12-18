@@ -79,7 +79,6 @@ public final class MainActivity extends Activity implements SharedPreferences.On
                     busy(false);
                 });
                 if (config != null) Scheduler.ensure(this);
-                repository.redraw();
             } catch (IOException | GeneralSecurityException | RuntimeException e) {
                 runOnUiThread(() -> { busy(false); status.setText(R.string.status_storage); });
             }
@@ -134,6 +133,8 @@ public final class MainActivity extends Activity implements SharedPreferences.On
         return button;
     }
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+    // Returning to a task kept in the background skips onCreate, and only this redraw may recreate a deleted image at once.
+    @Override protected void onStart() { super.onStart(); executor.execute(repository::redraw); }
     @Override protected void onResume() { super.onResume(); state.registerOnSharedPreferenceChangeListener(this); updateStatus(); }
     @Override protected void onPause() { state.unregisterOnSharedPreferenceChangeListener(this); super.onPause(); }
     @Override protected void onDestroy() { executor.shutdown(); super.onDestroy(); }

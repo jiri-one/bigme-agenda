@@ -47,6 +47,7 @@ public class AgendaRepositoryTest {
         OfflineClient.fetches = 0;
         PlanRenderer.plan = null;
         ImagePublisher.writes = 0;
+        ImagePublisher.interactive = null;
     }
 
     @After public void cleanup() { TimeZone.setDefault(originalZone); }
@@ -72,7 +73,53 @@ public class AgendaRepositoryTest {
         assertEquals("09:00", PlanRenderer.plan.blocks.stream().filter(block -> block.text.equals("Appointment")).findFirst().orElseThrow().detail);
         assertEquals(0, OfflineClient.fetches);
         assertEquals(1, ImagePublisher.writes);
+        assertEquals(Boolean.TRUE, ImagePublisher.interactive);
         assertFalse(context.getSharedPreferences("status", Context.MODE_PRIVATE).contains("last_success"));
+    }
+
+    @Test public void onlyTheOpenAppMayReplaceAMissingImage() throws Exception {
+        saveUnknownZoneEvent(Instant.now(), LocalDate.now(PRAGUE).plusDays(1));
+        TimeZone.setDefault(TimeZone.getTimeZone(PRAGUE));
+        AgendaRepository repository = new AgendaRepository(context);
+        assertFalse(repository.redraw(null, () -> false));
+        assertEquals(Boolean.FALSE, ImagePublisher.interactive);
+        assertFalse(repository.redraw());
+        assertEquals(Boolean.TRUE, ImagePublisher.interactive);
+    }
+
+    @Test public void unchangedCalendarReusesOnlyTodaysExpansionOfTheSameResources() throws Exception {
+        Instant now = Instant.ofEpochMilli(Instant.now().toEpochMilli());
+        LocalDate tomorrow = now.atZone(PRAGUE).toLocalDate().plusDays(1);
+        CalendarCache calendar = new CalendarCache("tag", Map.of("/calendar/raw.ics", new CalendarCache.Resource("1",
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:raw\r\nDTSTART;TZID=Europe/Prague:"
+                        + tomorrow.format(DateTimeFormatter.BASIC_ISO_DATE) + "T090000\r\nSUMMARY:Raw\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")));
+        EventTime time = EventTime.at(tomorrow.atTime(10, 0).atZone(PRAGUE).toInstant());
+        List<AgendaEvent> cached = List.of(new AgendaEvent("cached", "Cached", time, time));
+        store.saveConfig(config);
+        store.saveCalendar(config, calendar);
+        TimeZone.setDefault(TimeZone.getTimeZone(PRAGUE));
+        OfflineClient.failure = null;
+
+        String source = AgendaRepository.source(context, calendar);
+        store.saveSnapshot(config, new AgendaSnapshot(now, now.plusSeconds(86400 * 8), cached, 0, PRAGUE, source));
+        assertFalse(new AgendaRepository(context).sync());
+        assertTrue(shows("Cached"));
+        assertFalse(shows("Raw"));
+        assertEquals(now, store.snapshot(config).fetchedAt);
+        assertEquals(Boolean.FALSE, ImagePublisher.interactive);
+        assertTrue(context.getSharedPreferences("status", Context.MODE_PRIVATE).contains("last_success"));
+
+        Instant yesterday = now.atZone(PRAGUE).minusDays(1).toInstant();
+        for (AgendaSnapshot stale : List.of(new AgendaSnapshot(yesterday, now, cached, 0, PRAGUE, source),
+                new AgendaSnapshot(now, now, cached, 0, NEW_YORK, source), new AgendaSnapshot(now, now, cached, 0, PRAGUE, "other/" + calendar.digest()),
+                new AgendaSnapshot(now, now, cached, 0, PRAGUE))) {
+            store.saveSnapshot(config, stale);
+            assertFalse(new AgendaRepository(context).sync());
+            assertTrue(shows("Raw"));
+            assertFalse(shows("Cached"));
+            assertEquals(source, store.snapshot(config).source);
+        }
+        assertEquals(5, OfflineClient.fetches);
     }
 
     @Test public void missingRawResourcesMarkTheTimeZoneChangeAndHideShiftedTimes() throws Exception {
@@ -119,6 +166,10 @@ public class AgendaRepositoryTest {
         assertEquals(previous, store.calendar(config));
         assertEquals(fetched, store.snapshot(config).fetchedAt);
         assertTrue(PlanRenderer.plan.blocks.stream().anyMatch(block -> block.text.equals("Appointment")));
+    }
+
+    private static boolean shows(String title) {
+        return PlanRenderer.plan.blocks.stream().anyMatch(block -> block.text.equals(title));
     }
 
     private void saveUnknownZoneEvent(Instant fetched, LocalDate day) throws Exception {
@@ -169,7 +220,8 @@ public class AgendaRepositoryTest {
         static int fetches;
         @Implementation protected CalendarCache fetch(CalendarConfig config, CalendarCache previous) throws AgendaException {
             fetches++;
-            throw failure;
+            if (failure != null) throw failure;
+            return previous;
         }
     }
 
@@ -185,8 +237,10 @@ public class AgendaRepositoryTest {
     @Implements(value = MediaImage.class, isInAndroidSdk = false)
     public static class ImagePublisher {
         static int writes;
-        @Implementation protected boolean publish(byte[] png) {
+        static Boolean interactive;
+        @Implementation protected boolean publish(byte[] png, boolean interactive) {
             writes++;
+            ImagePublisher.interactive = interactive;
             return true;
         }
     }

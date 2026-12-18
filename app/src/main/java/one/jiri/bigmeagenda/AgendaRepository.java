@@ -2,6 +2,7 @@ package one.jiri.bigmeagenda;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.time.Instant;
@@ -44,14 +45,15 @@ public final class AgendaRepository {
                 CalendarCache calendar = new CalDavClient().fetch(config, previous);
                 ZoneId zone = ZoneId.systemDefault();
                 Instant now = Instant.now();
-                AgendaSnapshot snapshot = expand(calendar, now, zone);
+                AgendaSnapshot stored = todaysExpansion(config, calendar, now, zone);
+                AgendaSnapshot snapshot = stored != null ? stored : expand(calendar, now, zone);
                 try {
                     if (calendar != previous) store.saveCalendar(config, calendar);
-                    store.saveSnapshot(config, snapshot);
+                    if (snapshot != stored) store.saveSnapshot(config, snapshot);
                 } catch (AgendaException e) {
                     throw e;
                 } catch (IOException e) { throw new AgendaException(AgendaException.Reason.STORAGE, true); }
-                boolean changed = render(snapshot, Instant.now(), zone, null, () -> false);
+                boolean changed = render(snapshot, Instant.now(), zone, null, () -> false, false);
                 state.edit().putLong("last_success", now.toEpochMilli()).apply();
                 status(changed ? "updated" : "unchanged");
                 return false;
@@ -69,8 +71,9 @@ public final class AgendaRepository {
             }
         }
     }
-    public boolean redraw() { return redraw(null, () -> false); }
-    boolean redraw(String boundaryId, BooleanSupplier stopped) {
+    public boolean redraw() { return redraw(null, () -> false, true); }
+    boolean redraw(String boundaryId, BooleanSupplier stopped) { return redraw(boundaryId, stopped, false); }
+    private boolean redraw(String boundaryId, BooleanSupplier stopped, boolean interactive) {
         synchronized (LOCK) {
             if (!active(boundaryId, stopped)) return false;
             try {
@@ -79,7 +82,7 @@ public final class AgendaRepository {
                 ZoneId zone = ZoneId.systemDefault();
                 AgendaSnapshot snapshot = cachedSnapshot(config, zone);
                 if (snapshot == null && config != null) return false;
-                render(snapshot, now, zone, boundaryId, stopped);
+                render(snapshot, now, zone, boundaryId, stopped, interactive);
                 if (config != null) Scheduler.ensure(context);
                 return false;
             } catch (IOException | GeneralSecurityException | RuntimeException e) {
@@ -92,7 +95,7 @@ public final class AgendaRepository {
         try {
             ZoneId zone = ZoneId.systemDefault();
             AgendaSnapshot snapshot = cachedSnapshot(store.config(), zone);
-            if (snapshot != null) render(snapshot, Instant.now(), zone, null, () -> false);
+            if (snapshot != null) render(snapshot, Instant.now(), zone, null, () -> false, false);
         } catch (IOException | GeneralSecurityException | RuntimeException ignored) {}
     }
     private AgendaSnapshot cachedSnapshot(CalendarConfig config, ZoneId zone) throws IOException, GeneralSecurityException {
@@ -104,21 +107,39 @@ public final class AgendaRepository {
         store.saveSnapshot(config, expanded);
         return expanded;
     }
-    private static AgendaSnapshot expand(CalendarCache calendar, Instant fetchedAt, ZoneId zone) {
+    // Expansion dominates a refresh's CPU time, and the same resources give the same agenda for the whole day.
+    private AgendaSnapshot todaysExpansion(CalendarConfig config, CalendarCache calendar, Instant now, ZoneId zone) {
+        AgendaSnapshot stored;
+        try { stored = store.snapshot(config); }
+        catch (IOException | GeneralSecurityException e) { return null; }
+        boolean current = stored != null && stored.source != null && zone.equals(stored.zone)
+                && stored.fetchedAt.atZone(zone).toLocalDate().equals(now.atZone(zone).toLocalDate())
+                && stored.source.equals(source(context, calendar));
+        return current ? stored : null;
+    }
+    // An app update can expand the same resources differently.
+    static String source(Context context, CalendarCache calendar) {
+        long installed;
+        try { installed = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).lastUpdateTime; }
+        catch (PackageManager.NameNotFoundException e) { installed = 0; }
+        return installed + "/" + calendar.digest();
+    }
+    private AgendaSnapshot expand(CalendarCache calendar, Instant fetchedAt, ZoneId zone) {
         LocalDate day = fetchedAt.atZone(zone).toLocalDate();
         Instant from = day.minusDays(2).atStartOfDay(zone).toInstant();
         Instant until = day.plusDays(9).atStartOfDay(zone).toInstant();
         Iterable<String> sources = () -> calendar.resources().values().stream().map(CalendarCache.Resource::data).iterator();
         IcsParser.Result result = new IcsParser().parse(sources, zone, from, until);
         return new AgendaSnapshot(fetchedAt, day.plusDays(8).atStartOfDay(zone).toInstant(),
-                result.events(), result.skipped(), zone);
+                result.events(), result.skipped(), zone, source(context, calendar));
     }
     private boolean active(String boundaryId, BooleanSupplier stopped) {
         return !stopped.getAsBoolean() && (boundaryId == null || Scheduler.currentBoundary(context, boundaryId));
     }
-    private boolean render(AgendaSnapshot snapshot, Instant now, ZoneId zone, String boundaryId, BooleanSupplier stopped) throws AgendaException {
+    private boolean render(AgendaSnapshot snapshot, Instant now, ZoneId zone, String boundaryId, BooleanSupplier stopped,
+                           boolean interactive) throws AgendaException {
         try {
-            boolean changed = new MediaImage(context).publish(new AgendaRenderer().render(snapshot, now, zone));
+            boolean changed = new MediaImage(context).publish(new AgendaRenderer().render(snapshot, now, zone), interactive);
             if (snapshot != null && active(boundaryId, stopped)) Scheduler.boundary(context, snapshot, now, zone, boundaryId != null);
             return changed;
         } catch (IOException | RuntimeException e) { throw new AgendaException(AgendaException.Reason.STORAGE, true); }

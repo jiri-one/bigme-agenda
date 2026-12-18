@@ -19,7 +19,7 @@ Bigme's own calendar on the screensaver cannot show such a calendar: it lists at
 5. In Android **Settings → Background App Refresh** (MediaTek DuraSpeed), enable the switch for **Bigme Agenda**. Leave the global DuraSpeed switch enabled. See the background settings below for the additional Android exemptions used on the tested phone.
 6. Put the phone to sleep and check the panel. **Obnovit** (Refresh) requests a calendar fetch; the app shows the last successful fetch time.
 
-A blank password field keeps the saved password only while the URL and username remain unchanged. Enter the password again when changing either. After reinstalling, Android may choose a filename such as `agenda (1).png`; select the new file shown by the app. Normal updates preserve the same MediaStore row, URI and path.
+A blank password field keeps the saved password only while the URL and username remain unchanged. Enter the password again when changing either. After reinstalling, Android may choose a filename such as `agenda (1).png`; select the new file shown by the app. Normal updates preserve the same MediaStore row, URI and path. If the app owns several such files in `Pictures/BigmeAgenda`, it keeps all of them current and shows the oldest one.
 
 ## Updates and limits
 
@@ -33,7 +33,7 @@ If the URL and username are unchanged, failed fetches keep the last successful c
 
 Saving a different URL or username clears the cached calendar resources and events. Offline redraws use only snapshots that match the saved URL and username. The previous PNG and last successful fetch time remain visible until the new source loads successfully. After upgrading from a version with unbound snapshots, the existing PNG stays visible until the first successful refresh.
 
-The first refresh without a raw cache lists the collection and downloads its calendar resources. With a raw cache, the app checks `getctag` and re-expands the cached resources if the tag is unchanged. If the tag changes or the server does not provide one, the app compares ETags and downloads new and changed resources. A listing must identify the calendar itself as a collection before the app removes absent resources.
+The first refresh without a raw cache lists the collection and downloads its calendar resources. With a raw cache, the app checks `getctag` and keeps the cached resources if the tag is unchanged. If the tag changes or the server does not provide one, the app compares ETags and downloads new and changed resources. A listing must identify the calendar itself as a collection before the app removes absent resources. Recurrences are expanded again only when the resources, the local date or the time zone change, which keeps routine refreshes within Android's CPU limit for background apps.
 
 The app expands recurrences on the phone. It applies EXDATE and RDATE, including RDATE periods, and displays moved and retitled single occurrences. Cancelled occurrences disappear. All-day events keep their calendar dates. Recognized TZIDs use the device's time zone database, including when the resource contains an embedded VTIMEZONE. An unknown TZID is interpreted in the current device time zone.
 
@@ -42,6 +42,8 @@ The app limits each decompressed response to 2 MiB and splits multiget batches t
 The expansion window holds up to 4,000 occurrences. Each recurrence rule has a budget of 100,000 steps, including estimated intervals skipped while seeking past history. The app skips series that exceed the budget, malformed resources and unsupported series such as legacy EXRULE or `RECURRENCE-ID;RANGE=THISANDFUTURE`. The image shows how many were skipped alongside the available agenda.
 
 Existing-image writes through MediaStore are **not atomic for Bigme's direct file reader**. A reader can briefly encounter an incomplete write; the app keeps a private last-good copy for recovery. Updates keep the existing image published. Only a newly created image is hidden as pending until its first write finishes.
+
+After a restart, Android can rebuild its media index. For a while it then hides the published image, or lists it without its folder and name. The app retries later instead of creating another file that Bigme would not show. Opening the app recreates a deleted or trashed image from the cached agenda at once; background updates recreate it after an hour of absence.
 
 The version 1.1 repair was verified on a HiBreak with real CalDAV loading, stable-file updates, unchanged-output handling, and the sleeping panel with Bigme's native clock. The version 1.2 week strip was also confirmed on the panel. A controlled background job completed while the phone was asleep. Long-term battery use, restart persistence and ordinary update timing during prolonged idle remain untested.
 
@@ -56,10 +58,11 @@ adb shell cmd appops set one.jiri.bigmeagenda RUN_ANY_IN_BACKGROUND allow
 
 These settings apply only to Bigme Agenda and leave global power management enabled. They reduce background restrictions but do not guarantee exact scheduling. A force-stopped app must still be opened again.
 
-If Bigme shows its stock logo instead of the agenda, open Bigme Agenda and press **Obnovit**. Check that the filename shown by the app is still the single image selected in Picture mode. Version 1.0 temporarily marked an existing image as pending during every update. If its process stopped at that point, Android hid and renamed the selected file. Version 1.1 and later avoid that pending state for existing images and recover an already hidden image from the private last-good copy on the next successful app run.
+If Bigme shows its stock logo instead of the agenda, open Bigme Agenda and press **Obnovit**. Check that the filename shown by the app is still the single image selected in Picture mode. Version 1.0 temporarily marked an existing image as pending during every update. If its process stopped at that point, Android hid and renamed the selected file. Version 1.1 and later avoid that pending state for existing images and recover an already hidden image from the private last-good copy on the next successful app run. If the screensaver keeps showing an old day, an earlier version may have created a second file such as `agenda (1).png` during a restart and stopped updating the selected one. Version 1.4 updates every such file again.
 
 ## Recent changes
 
+- **1.4:** the app no longer creates a second image while Android rebuilds its media index after a restart, and it keeps all existing copies current. Unchanged calendars reuse the day's expanded agenda instead of expanding every refresh, which had made Android stop the app for excessive background CPU use.
 - **1.3:** local recurrence expansion honors edits, cancellations and extra occurrences on DAViCal Go. Refreshes fetch only changed resources, and unreadable series are counted on the image.
 - **1.2:** larger event titles, times below titles, and a week strip inspired by KashCal's agenda layout. The reserved area for Bigme's native clock is unchanged.
 - **1.1:** existing images stay published during updates, with recovery for a pending image left by an interrupted older update. Background setup is documented above.
@@ -83,7 +86,7 @@ adb install .ai/build/app/outputs/apk/debug/app-debug.apk
 
 Application ID: `one.jiri.bigmeagenda`. Build outputs and reports go to `.ai/build/`. The debug APK is for local installation; keep the same signing key when updating an existing installation.
 
-Tests use synthetic calendars, local HTTPS servers and Robolectric. They do not need an account, phone or emulator. Coverage includes incremental refreshes, recurrence exceptions, time zones and DST, XML/TLS failures, rendering, cache migration, cancelled boundary work and recovery of a stable MediaStore image.
+Tests use synthetic calendars, local HTTPS servers and Robolectric. They do not need an account, phone or emulator. Coverage includes incremental refreshes, recurrence exceptions, time zones and DST, XML/TLS failures, rendering, cache migration, cancelled boundary work and recovery of a stable MediaStore image, including one that MediaStore hides or duplicates.
 
 ## License
 
